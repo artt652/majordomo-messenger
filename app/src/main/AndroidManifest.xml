@@ -10,7 +10,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <application android:allowBackup="true" android:label="Majordomo Message" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:supportsRtl="true">
+    <application android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:label="Majordomo Message" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:supportsRtl="true">
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

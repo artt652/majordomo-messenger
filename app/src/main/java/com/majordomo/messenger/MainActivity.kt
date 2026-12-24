@@ -919,9 +919,8 @@ class MainActivity : Activity() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
-            val icon = applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
             val notification = NotificationCompat.Builder(this, unreadChannelId)
-                .setSmallIcon(icon)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("Majordomo Message")
                 .setContentText(if (count == 1) "1 непрочитанное сообщение" else "$count непрочитанных сообщений")
                 .setNumber(count)

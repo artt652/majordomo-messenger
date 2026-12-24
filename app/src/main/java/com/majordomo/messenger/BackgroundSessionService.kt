@@ -77,7 +77,7 @@ class BackgroundSessionService : Service() {
             )
         }
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("Majordomo Message")
             .setContentText("Фоновая сессия активна; сеть может работать при выключенном экране")
             .setContentIntent(pendingIntent)
