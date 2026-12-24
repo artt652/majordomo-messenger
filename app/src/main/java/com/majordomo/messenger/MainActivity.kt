@@ -65,6 +65,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.app.NotificationCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.google.zxing.ResultPoint
 import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeResult
@@ -114,6 +116,7 @@ class MainActivity : Activity() {
     private val notificationPermissionRequestCode = 501
     private val voiceRecordingPermissionRequestCode = 303
     private var pendingUnreadCount: Int? = null
+    private var mediaControls: MediaControls? = null
     private val unreadNotificationId = 7301
     private val unreadChannelId = "majordomo_unread_messages"
 
@@ -159,6 +162,7 @@ class MainActivity : Activity() {
 
         launcher.addJavascriptInterface(PageBridge(), "MajordomoApp")
         site.addJavascriptInterface(PageBridge(), "MajordomoApp")
+        installMediaControls()
         launcher.webChromeClient = createMediaWebChromeClient(launcher)
         launcher.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -1024,7 +1028,30 @@ class MainActivity : Activity() {
         }
     }
 
+    // WebView has no Media Session API: give one to the pages and show their player in the system
+    private fun installMediaControls() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            addMediaDiagnostic("MediaControls: WebView is too old (no DOCUMENT_START_SCRIPT)")
+            return
+        }
+        mediaControls = MediaControls(applicationContext) { frame, action, time ->
+            if (!::site.isInitialized) return@MediaControls
+            site.evaluateJavascript(
+                "window.__majordomoMediaCommand && window.__majordomoMediaCommand(" +
+                    org.json.JSONObject.quote(frame) + "," + org.json.JSONObject.quote(action) + "," + time + ")",
+                null
+            )
+        }
+        val script = resources.openRawResource(R.raw.media_session).bufferedReader().use { it.readText() }
+        WebViewCompat.addDocumentStartJavaScript(site, script, setOf("*"))
+    }
+
     inner class PageBridge {
+        @android.webkit.JavascriptInterface
+        fun mediaSession(json: String) {
+            runOnUiThread { mediaControls?.update(json) }
+        }
+
         @android.webkit.JavascriptInterface
         fun openSite(url: String) {
             runOnUiThread { this@MainActivity.openSite(url) }
@@ -2136,6 +2163,8 @@ class MainActivity : Activity() {
         pendingAndroidPermissions = emptyList()
         permissionRequestInProgress = false
         CookieManager.getInstance().flush()
+        mediaControls?.release()
+        mediaControls = null
         if (::site.isInitialized) site.destroy()
         if (::launcher.isInitialized) launcher.destroy()
         super.onDestroy()

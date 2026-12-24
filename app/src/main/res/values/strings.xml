@@ -1,1 +1,8 @@
-<resources><string name="app_name">Majordomo Message</string></resources>
+<resources>
+    <string name="app_name">Majordomo Message</string>
+    <string name="media_channel">Музыка</string>
+    <string name="media_previous">Предыдущий трек</string>
+    <string name="media_play">Продолжить</string>
+    <string name="media_pause">Пауза</string>
+    <string name="media_next">Следующий трек</string>
+</resources>
