@@ -29,9 +29,13 @@ button:active{opacity:.8}
 .recent-item small{color:var(--muted);font-size:11px}
 .delete-address{flex:0 0 44px;min-width:44px;min-height:44px;padding:0;border:1px solid var(--danger-border);border-radius:12px;background:var(--danger-bg);color:#bd3434;font-size:20px;line-height:1}
 .delete-address:active{background:var(--danger-pressed)}
-.diagnostics-option[hidden],.scan-qr[hidden]{display:none}
+#watch-row[hidden],.scan-qr[hidden]{display:none}
 .scan-qr{width:100%;margin-top:10px;border:1px solid var(--border);background:transparent;color:var(--blue);min-height:44px}
 .diagnostics-option{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;font-weight:500;color:var(--muted);line-height:1.4}
+.watch-mode{align-items:flex-start;margin-top:10px}
+.watch-mode b{color:var(--ink);font-size:14px}
+#watch-status{font-size:13px;line-height:1.4;color:var(--blue);margin-top:10px}
+#watch-status:empty{display:none}
 .diagnostics-option input{flex:0 0 auto;width:18px;height:18px;margin:0;accent-color:var(--blue)}
 @media (prefers-color-scheme: dark){.scan-qr{border-color:#454b57;color:#61dafb;background:#20232a}}
 .footer{text-align:center;color:#9095a5;font-size:11px;margin-top:20px}
@@ -69,10 +73,11 @@ button:active{opacity:.8}
    </div>
    <div id="message">Введите адрес, чтобы открыть сайт в полноэкранном режиме.</div>
    <button id="scan-qr" class="scan-qr" type="button">▦ Сканировать QR-код</button>
-   <label class="diagnostics-option" for="watch" id="watch-row" hidden>
-    <input id="watch" type="checkbox">
-    <span><b id="watch-title"></b><br><span id="watch-note"></span></span>
-   </label>
+   <div id="watch-row" role="radiogroup" aria-labelledby="watch-title" hidden>
+    <div class="section-title" id="watch-title"></div>
+    <div id="watch-modes"></div>
+    <div id="watch-status" role="status"></div>
+   </div>
    <button id="watch-battery" class="scan-qr" type="button" hidden></button>
    <label class="diagnostics-option" for="media-diagnostics">
     <input id="media-diagnostics" type="checkbox">
@@ -140,17 +145,26 @@ button:active{opacity:.8}
  window.majordomoGoBack=function(){if(viewer.style.display==='block'){try{site.contentWindow.history.back()}catch(e){returnHome('Возврат на главную страницу',currentUrl)}}else{input.focus()}};
  window.addEventListener('message',e=>{if(e.data&&e.data.type==='majordomo-error')returnHome('Сайт сообщил об ошибке.',currentUrl)});
  // Notifications after the app is closed: the state and the texts come from the app
- const watch=document.getElementById('watch'), battery=document.getElementById('watch-battery');
+ const battery=document.getElementById('watch-battery');
  window.majordomoWatch=function(){
   if(!window.MajordomoApp||typeof MajordomoApp.watch!=='function')return;
   const s=JSON.parse(MajordomoApp.watch());
   document.getElementById('watch-row').hidden=false;
-  watch.checked=s.enabled;
   document.getElementById('watch-title').textContent=s.title;
-  document.getElementById('watch-note').textContent=s.note;
+  document.getElementById('watch-status').textContent=s.status;
+  const box=document.getElementById('watch-modes');
+  if(!box.children.length)s.modes.forEach(m=>{
+   const row=document.createElement('label'), radio=document.createElement('input'), text=document.createElement('span'), title=document.createElement('b');
+   row.className='diagnostics-option watch-mode';
+   radio.type='radio';radio.name='watch';radio.value=m.id;
+   radio.addEventListener('change',()=>MajordomoApp.setWatch(m.id));
+   title.textContent=m.title;
+   text.append(title,document.createElement('br'),m.note);
+   row.append(radio,text);box.appendChild(row);
+  });
+  box.querySelectorAll('input').forEach(r=>{r.checked=r.value===s.mode});
   battery.textContent=s.battery;battery.hidden=!s.battery;
  };
- watch.addEventListener('change',()=>{MajordomoApp.setWatch(watch.checked);setTimeout(window.majordomoWatch,300)});
  battery.addEventListener('click',()=>MajordomoApp.allowBackground());
  window.majordomoWatch();
  renderRecent();

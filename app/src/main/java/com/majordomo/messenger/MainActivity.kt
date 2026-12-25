@@ -132,7 +132,11 @@ class MainActivity : Activity() {
         CookieManager.getInstance().setAcceptCookie(true)
         UnreadNotifications.init(this)
         UnreadNotifications.page = ::runUnreadCommand
-        UnreadNotifications.onLive = { BackgroundSessionService.update(applicationContext) }
+        UnreadNotifications.onLive = {
+            BackgroundSessionService.update(applicationContext)
+            if (UnreadNotifications.live) Push.connect() // the address and the key are known for certain now
+        }
+        Push.onState = { showWatch() }
 
         root = FrameLayout(this)
         // Keep the system bars clear of the WebView. Soft-keyboard resizing is
@@ -924,12 +928,48 @@ class MainActivity : Activity() {
     // "Notifications after closing" on the start page; the texts are in the resources
     private fun watchSettings(): org.json.JSONObject {
         val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
-        val limited = Watch.enabled && !power.isIgnoringBatteryOptimizations(packageName)
+        val mode = Watch.mode
+        val limited = mode == Watch.Mode.SERVICE && !power.isIgnoringBatteryOptimizations(packageName)
+        val modes = org.json.JSONArray()
+        listOf(
+            Triple(Watch.Mode.OFF, R.string.watch_off, R.string.watch_off_note),
+            Triple(Watch.Mode.SERVICE, R.string.watch_service, R.string.watch_service_note),
+            Triple(Watch.Mode.GOOGLE, R.string.watch_google, R.string.watch_google_note)
+        ).forEach { (id, title, note) -> modes.put(org.json.JSONObject().put("id", id.name).put("title", getString(title)).put("note", getString(note))) }
+        val status = when {
+            mode == Watch.Mode.OFF -> 0
+            Watch.url.isEmpty() -> R.string.watch_open_first
+            mode == Watch.Mode.SERVICE -> 0
+            else -> when (Push.state) {
+                Push.State.OFF, Push.State.CONNECTING -> R.string.push_connecting
+                Push.State.OK -> R.string.push_ok
+                Push.State.NO_SERVICES -> R.string.push_no_services
+                Push.State.NO_CONFIG -> R.string.push_no_config
+                Push.State.NO_SERVER -> R.string.watch_no_server
+                Push.State.NO_ACCESS -> R.string.watch_no_access
+                Push.State.NO_GOOGLE -> R.string.push_no_google
+            }
+        }
         return org.json.JSONObject()
-            .put("enabled", Watch.enabled)
             .put("title", getString(R.string.watch_title))
-            .put("note", getString(if (Watch.url.isEmpty()) R.string.watch_open_first else R.string.watch_note))
+            .put("modes", modes)
+            .put("mode", mode.name)
+            .put("status", if (status == 0) "" else getString(status))
             .put("battery", if (limited) getString(R.string.watch_battery) else "")
+    }
+
+    private fun showWatch() = launcher.evaluateJavascript("window.majordomoWatch && window.majordomoWatch()", null)
+
+    private fun chooseWatch(mode: Watch.Mode) {
+        val old = Watch.mode
+        if (mode == old) { Push.connect(); return }
+        Watch.mode = mode
+        if (old == Watch.Mode.GOOGLE) Push.disconnect()
+        if (mode != Watch.Mode.OFF) requestNotifications(0)
+        if (mode == Watch.Mode.GOOGLE) Push.connect()
+        BackgroundSessionService.update(this)
+        if (!Watch.follows && !UnreadNotifications.live) UnreadNotifications.clear()
+        showWatch()
     }
 
     @SuppressLint("BatteryLife") // the user asks for it with a button
@@ -1052,14 +1092,9 @@ class MainActivity : Activity() {
         fun watch(): String = watchSettings().toString()
 
         @android.webkit.JavascriptInterface
-        fun setWatch(enabled: Boolean) {
-            runOnUiThread {
-                if (launcher.visibility != View.VISIBLE) return@runOnUiThread
-                Watch.enabled = enabled
-                if (enabled) requestNotifications(0)
-                BackgroundSessionService.update(this@MainActivity)
-                if (!enabled && !UnreadNotifications.live) UnreadNotifications.clear()
-            }
+        fun setWatch(mode: String) {
+            val value = Watch.Mode.values().firstOrNull { it.name == mode } ?: return
+            runOnUiThread { if (launcher.visibility == View.VISIBLE) chooseWatch(value) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2166,7 +2201,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         UnreadNotifications.foreground = true
-        launcher.evaluateJavascript("window.majordomoWatch && window.majordomoWatch()", null)
+        showWatch()
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
             site.resumeTimers()
@@ -2190,6 +2225,7 @@ class MainActivity : Activity() {
             if (!isChangingConfigurations) {
                 Watch.session = false
                 UnreadNotifications.pageGone()
+                Push.onState = null
                 BackgroundSessionService.update(this)
             } else UnreadNotifications.page = null
         }

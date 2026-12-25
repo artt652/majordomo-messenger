@@ -37,9 +37,11 @@ import java.util.concurrent.TimeUnit
  * Notifications while the page is closed (optional): BackgroundSessionService asks the server for the unread chats itself.
  * The websocket of MajorDoMo tells about new messages at once, without it the server is polled.
  * While the page is open it does everything, and this one is idle.
+ * With Google (Push) there is no service: the server is asked once when a push comes.
  */
 @SuppressLint("StaticFieldLeak") // application context only
 object Watch {
+    enum class Mode { OFF, SERVICE, GOOGLE }
     enum class State { OFF, OK, NO_NETWORK, NO_SERVER, NO_ACCESS }
 
     const val POLL_WIFI = 60_000L
@@ -84,12 +86,19 @@ object Watch {
         UnreadNotifications.init(context)
     }
 
-    var enabled: Boolean
-        get() = prefs.getBoolean("enabled", false)
-        set(value) { prefs.edit().putBoolean("enabled", value).apply() }
+    /** Who tells about new messages while the page is closed. */
+    var mode: Mode
+        get() = Mode.values().firstOrNull { it.name == prefs.getString("mode", null) }
+            ?: if (prefs.getBoolean("enabled", false)) Mode.SERVICE else Mode.OFF // version 1.4.0
+        set(value) { prefs.edit().putString("mode", value.name).apply() }
     val url: String get() = prefs.getString("url", "") ?: ""
-    /** The server must be watched: the user wants it and no page does it now. */
-    val wanted: Boolean get() = enabled && url.isNotEmpty() && !UnreadNotifications.live
+    /** Notifications go on without the page. */
+    val follows: Boolean get() = mode != Mode.OFF && url.isNotEmpty() && !UnreadNotifications.live
+    /** The service must watch the server. */
+    val wanted: Boolean get() = follows && mode == Mode.SERVICE
+    /** Requests that have not been answered yet. */
+    var requests = 0
+        private set
 
     /** Address of "Messages" and how its page sends, told by the page itself. */
     fun remember(json: JSONObject) {
@@ -152,28 +161,46 @@ object Watch {
         if (!network) { report(State.NO_NETWORK); plan(); return }
         if (asking) { again = true; return }
         asking = true
-        val from = prefs.getString("from", "") ?: ""
-        val address = Uri.parse(url).buildUpon().appendQueryParameter("ajax", "1").appendQueryParameter("mode", "app_unread")
-            .apply { if (from.isNotEmpty()) appendQueryParameter("from", from) }.build().toString()
-        request(address, null) { json ->
+        fetch { json ->
             asking = false
-            if (!running) return@request
-            when {
-                json == null -> report(State.NO_SERVER)
-                json.optJSONArray("chats") == null -> {
-                    report(State.NO_ACCESS)
-                    UnreadNotifications.clear()
-                }
-                else -> {
-                    UnreadNotifications.update(json.toString(), page = false)
-                    me = (json.optJSONArray("me") ?: JSONArray()).let { list -> (0 until list.length()).map { list.getString(it) }.toSet() }
-                    socketUrl = socketAddress(url, json.optInt("ws_port"), json.optString("ws_external"))
-                    report(State.OK)
-                    connect()
-                }
+            if (!running) return@fetch
+            if (json != null) {
+                me = (json.optJSONArray("me") ?: JSONArray()).let { list -> (0 until list.length()).map { list.getString(it) }.toSet() }
+                socketUrl = socketAddress(url, json.optInt("ws_port"), json.optString("ws_external"))
+                connect()
             }
             if (again) { again = false; check() } else plan()
         }
+    }
+
+    private fun address(mode: String): String {
+        val from = prefs.getString("from", "") ?: ""
+        return Uri.parse(url).buildUpon().appendQueryParameter("ajax", "1").appendQueryParameter("mode", mode)
+            .apply { if (from.isNotEmpty()) appendQueryParameter("from", from) }.build().toString()
+    }
+
+    // Unread chats of the server go to the notifications; null - there is no list
+    private fun fetch(done: (JSONObject?) -> Unit) = request(address("app_unread"), null) { json ->
+        val good = json?.optJSONArray("chats") != null
+        if (follows) when {
+            good -> { report(State.OK); UnreadNotifications.update(json.toString(), page = false) }
+            json == null -> report(State.NO_SERVER)
+            else -> { report(State.NO_ACCESS); UnreadNotifications.clear() }
+        }
+        done(if (good) json else null)
+    }
+
+    /** Ask the server once, without the service. */
+    fun once(done: (Boolean) -> Unit = {}) {
+        if (!follows) done(false) else if (running) { check(); done(true) } else fetch { done(it != null) }
+    }
+
+    /** Settings and devices of Google notifications on the server. */
+    fun push(fields: Map<String, String>?, done: (JSONObject?) -> Unit) = request(address("app_push"), fields, done)
+
+    /** For receivers: the process may be stopped after them, so they wait for the answers. */
+    fun whenDone(limit: Long = 9_000L, done: () -> Unit) {
+        if (requests == 0 || limit <= 0) done() else main.postDelayed({ whenDone(limit - 200, done) }, 200)
     }
 
     private fun report(now: State) {
@@ -272,10 +299,10 @@ object Watch {
 
     /** Buttons of the notifications without the page; the same commands as tmAppCommand() has. */
     fun command(command: JSONObject, keys: List<String>): Boolean {
-        if (url.isEmpty() || !enabled) return false
+        if (!follows) return false
         val id = command.optString("id")
         val chat = command.optString("chat")
-        val finish = { ok: Boolean -> UnreadNotifications.done(id, ok); check() }
+        val finish = { ok: Boolean -> UnreadNotifications.done(id, ok); once() }
         if (command.optString("action") == UnreadNotifications.ACTION_REPLY) {
             val fields = mapOf("mode" to "send_message", "chat" to chat, "message" to command.optString("text"), "voice" to (prefs.getString("voice", "1") ?: "1"))
             request(url, fields) { json ->
@@ -301,8 +328,9 @@ object Watch {
 
     // Cookies are common with the WebView: the key of the user is there. null - no answer or it is not JSON
     private fun request(address: String, fields: Map<String, String>?, done: (JSONObject?) -> Unit) {
-        stayAwake()
         val builder = try { Request.Builder().url(address) } catch (_: IllegalArgumentException) { done(null); return }
+        stayAwake()
+        requests++
         CookieManager.getInstance().getCookie(url)?.let { builder.header("Cookie", it) }
         if (fields != null) {
             val from = prefs.getString("from", "") ?: ""
@@ -325,8 +353,9 @@ object Watch {
             }
             private fun finish(json: JSONObject?) {
                 main.post {
+                    requests--
                     done(json)
-                    if (!asking && awake?.isHeld == true) awake?.release()
+                    if (requests == 0 && awake?.isHeld == true) awake?.release()
                 }
             }
         })
@@ -340,5 +369,10 @@ class WatchReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         Watch.init(context)
         if (Watch.running) Watch.check() else BackgroundSessionService.update(context)
+        // no service with Google: show what has come while the phone was off
+        if (Watch.mode == Watch.Mode.GOOGLE) {
+            val result = goAsync()
+            Watch.once { result.finish() }
+        }
     }
 }

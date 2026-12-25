@@ -28,7 +28,18 @@
     <string name="watch_no_server">Нет связи с сервером</string>
     <string name="watch_no_access">Сервер не узнал пользователя. Откройте «Сообщения» по своему ключу</string>
     <string name="watch_title">Уведомления после закрытия</string>
-    <string name="watch_note">Новые сообщения приходят, даже если приложение закрыто или телефон перезагружен. Немного расходует батарею</string>
     <string name="watch_open_first">Заработают, когда вы откроете «Сообщения» в приложении</string>
     <string name="watch_battery">Разрешить работу без ограничений батареи</string>
+    <string name="watch_off">Выключено</string>
+    <string name="watch_off_note">Уведомления приходят, пока приложение открыто или свёрнуто</string>
+    <string name="watch_service">Служба</string>
+    <string name="watch_service_note">Приложение само следит за сервером. Без посторонних сервисов, но расходует больше батареи</string>
+    <string name="watch_google">Google</string>
+    <string name="watch_google_note">Сервер сообщает через Google, что есть новое; текст Google не получает. Батарея почти не расходуется, нужен интернет</string>
+    <string name="push_connecting">Подключение к Google…</string>
+    <string name="push_ok">Google подключён</string>
+    <string name="push_no_services">На телефоне нет сервисов Google или они устарели. Выберите «Служба»</string>
+    <string name="push_no_config">На сервере Google не настроен: «Сообщения» → настройки → вкладка Android</string>
+    <string name="push_no_google">Google не ответил. Проверьте интернет и откройте приложение снова</string>
+    <string name="push_test">Проверка: уведомления через Google работают</string>
 </resources>

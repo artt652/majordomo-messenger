@@ -84,7 +84,7 @@ object UnreadNotifications {
     private val forget = Runnable {
         // not a page of "Messages": the server is watched without it
         onLive?.invoke()
-        if (!Watch.wanted) { chats = emptyList(); show() }
+        if (!Watch.follows) { chats = emptyList(); show() } else if (!Watch.wanted) Watch.once()
     }
 
     fun init(from: Context) {
@@ -136,6 +136,7 @@ object UnreadNotifications {
             if (!was) onLive?.invoke()
         } else if (live) return
         chats = list
+        NotificationManagerCompat.from(context).cancel(COUNT_ID)
         val keys = list.map { it.key }.toSet()
         failed.keys.retainAll(keys)
         dismissed.keys.retainAll(keys)
@@ -143,6 +144,9 @@ object UnreadNotifications {
     }
 
     fun refresh() = show(silent = true)
+
+    /** Something new, but the chats are not known. The next list of chats takes it away. */
+    fun simple(text: String) = notify(COUNT_ID, base().setContentTitle(context.getString(R.string.app_name)).setContentText(text).setContentIntent(open(null)))
 
     /** Tapped: the system has removed it, it comes back if the chat stays unread. */
     fun opened(key: String) { if (key in shown) shown[key] = "" }
@@ -156,7 +160,7 @@ object UnreadNotifications {
         val manager = NotificationManagerCompat.from(context)
         main.removeCallbacks(forget)
         // a page of "Messages" that is loading tells about the chats a little later
-        if (chats.isNotEmpty() || Watch.enabled) main.postDelayed(forget, TITLE_DELAY)
+        if (chats.isNotEmpty() || Watch.follows) main.postDelayed(forget, TITLE_DELAY)
         if (count <= 0 || chats.isNotEmpty()) { manager.cancel(COUNT_ID); return }
         notify(COUNT_ID, NotificationCompat.Builder(context, COUNT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -175,7 +179,7 @@ object UnreadNotifications {
         page = null
         commands.keys.toList().forEach { done(it, false) }
         onLive?.invoke()
-        if (!Watch.wanted) clear()
+        if (!Watch.follows) clear()
     }
 
     fun clear() {
@@ -451,5 +455,9 @@ class UnreadActionReceiver : BroadcastReceiver() {
             intent.getLongExtra(UnreadNotifications.EXTRA_LAST, 0),
             RemoteInput.getResultsFromIntent(intent)?.getCharSequence(UnreadNotifications.KEY_TEXT)?.toString()?.trim() ?: ""
         )
+        if (Watch.requests > 0) {
+            val result: PendingResult? = goAsync()
+            Watch.whenDone { result?.finish() }
+        }
     }
 }

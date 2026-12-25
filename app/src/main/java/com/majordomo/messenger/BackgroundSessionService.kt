@@ -81,7 +81,7 @@ class BackgroundSessionService : Service() {
         if (Watch.session) acquireWakeLock() else releaseWakeLock()
         if (Watch.wanted) Watch.start() else Watch.stop()
         if (!Watch.session && !Watch.wanted) {
-            if (!UnreadNotifications.live) UnreadNotifications.clear()
+            if (!UnreadNotifications.live && !Watch.follows) UnreadNotifications.clear()
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
