@@ -42,4 +42,13 @@
     <string name="push_no_config">На сервере Google не настроен: «Сообщения» → настройки → вкладка Android</string>
     <string name="push_no_google">Google не ответил. Проверьте интернет и откройте приложение снова</string>
     <string name="push_test">Проверка: уведомления через Google работают</string>
+    <string name="app_settings">Настройки</string>
+    <string name="settings_back">Вернуться к чатам</string>
+    <string name="page_connecting">Подключение к серверу…</string>
+    <string name="page_no_connection">Нет связи с сервером</string>
+    <string name="page_http_error">Сервер ответил ошибкой %d</string>
+    <string name="page_ssl_error">Сертификат сервера не принят</string>
+    <string name="page_retrying">Подключусь сам, когда сервер ответит</string>
+    <string name="page_retry">Повторить</string>
+    <string name="page_link_failed">Не удалось открыть ссылку</string>
 </resources>

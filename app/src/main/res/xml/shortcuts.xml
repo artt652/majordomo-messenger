@@ -1,0 +1,12 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="settings"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/app_settings">
+        <intent
+            android:action="com.majordomo.messenger.SETTINGS"
+            android:targetPackage="com.majordomo.messenger"
+            android:targetClass="com.majordomo.messenger.MainActivity" />
+    </shortcut>
+</shortcuts>

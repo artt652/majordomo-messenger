@@ -103,8 +103,27 @@ class MainActivity : Activity() {
     private var pendingAndroidPermissions = emptyList<String>()
     private var permissionRequestInProgress = false
     @Volatile private var activeSiteUrl: String = ""
-    @Volatile private var lastSuccessfulSiteUrl: String = ""
-    private var offlineCacheFallbackInProgress = false
+    private val sitePrefs by lazy { getSharedPreferences("site", Context.MODE_PRIVATE) }
+    // the server that has opened at least once: from then on the start page is only the settings
+    private var address: String
+        get() = sitePrefs.getString("address", "") ?: ""
+        set(value) { sitePrefs.edit().putString("address", value).apply() }
+    private var pendingAddress: String? = null // chosen in the settings, has not opened yet
+    private var opening = 0
+    private var failedUrl: String? = null
+    @Volatile private var copyWanted = false
+    private var copyShown = false
+    private var clearHistory = false
+    private var started = false
+    private var cover: LinearLayout? = null
+    private var coverTitle: TextView? = null
+    private var coverNote: TextView? = null
+    private var coverRetry: Button? = null
+    private var covered = false
+    private var opened = false // there is a page worth returning to
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val retry = Runnable { reconnect() }
+    private val copyPage = Runnable { takeCopy() }
     private val permissionRequestCode = 301
     private val qrCameraPermissionRequestCode = 302
     private val fileChooserCode = 401
@@ -130,6 +149,7 @@ class MainActivity : Activity() {
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = false
 
         CookieManager.getInstance().setAcceptCookie(true)
+        PageCopy.init(this)
         UnreadNotifications.init(this)
         UnreadNotifications.page = ::runUnreadCommand
         UnreadNotifications.onLive = {
@@ -166,6 +186,11 @@ class MainActivity : Activity() {
         installMediaControls()
         launcher.webChromeClient = createMediaWebChromeClient(launcher)
         launcher.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                fillSettings()
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val uri = request.url
                 if (uri.scheme == "http" || uri.scheme == "https") {
@@ -196,15 +221,15 @@ class MainActivity : Activity() {
                 UnreadNotifications.pageStarted()
             }
 
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
+                if (copyWanted && request.isForMainFrame && request.method == "GET") PageCopy.response() else null
+
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame &&
                     error.errorCode != -3 &&
                     error.errorCode != WebViewClient.ERROR_UNSUPPORTED_SCHEME) {
-                    handleMainFrameNetworkError(
-                        request.url.toString(),
-                        error.description?.toString() ?: "Ошибка сети"
-                    )
+                    pageFailed(request.url.toString(), error.description?.toString() ?: getString(R.string.page_no_connection), true)
                 }
             }
 
@@ -214,22 +239,28 @@ class MainActivity : Activity() {
                 // Ignore subresource errors such as a missing image or script.
                 if (request.isForMainFrame && response.statusCode >= 400 &&
                     response.statusCode != 401 && response.statusCode != 403) {
-                    returnHomeAfterError(request.url.toString(), "HTTP ${response.statusCode}")
+                    pageFailed(request.url.toString(), getString(R.string.page_http_error, response.statusCode), response.statusCode >= 500)
                 }
+            }
+
+            override fun onReceivedSslError(view: WebView, handler: android.webkit.SslErrorHandler, error: android.net.http.SslError) {
+                handler.cancel()
+                if (covered) pageFailed(error.url, getString(R.string.page_ssl_error), false)
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                super.onPageCommitVisible(view, url)
+                checkPage(false)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 CookieManager.getInstance().flush()
-                if (view === site && !url.isNullOrBlank() && url.startsWith("http")) {
+                if (!url.isNullOrBlank() && url.startsWith("http")) {
                     if (mediaDiagnosticsEnabled) installMediaJavaScriptDiagnostics(view)
                     installNativeVoiceRecordingHook(view)
                     installNativeCameraButtonHook(view)
-                    if (offlineCacheFallbackInProgress) {
-                        view.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                        offlineCacheFallbackInProgress = false
-                    }
-                    lastSuccessfulSiteUrl = url
+                    checkPage(true)
                 }
             }
         }
@@ -254,6 +285,7 @@ class MainActivity : Activity() {
 
         root.addView(launcher, FrameLayout.LayoutParams(-1, -1))
         root.addView(site, FrameLayout.LayoutParams(-1, -1))
+        createCover()
         createQrScannerOverlay()
         createMediaDiagnosticsUi()
         addMediaDiagnostic("Диагностика запущена. Нажмите «Диагностика», затем повторите запрос камеры или микрофона.")
@@ -261,27 +293,22 @@ class MainActivity : Activity() {
         site.visibility = View.GONE
         setContentView(root)
 
-        if (savedInstanceState != null) {
-            val showingSite = savedInstanceState.getBoolean("showing_site", false)
-            val launcherState = savedInstanceState.getBundle("launcher_state")
-            val siteState = savedInstanceState.getBundle("site_state")
-            if (showingSite && siteState != null) site.restoreState(siteState)
-            else if (launcherState != null) launcher.restoreState(launcherState)
-            else launcher.loadUrl("file:///android_asset/index.html")
-            if (showingSite && site.url != null) {
-                activeSiteUrl = site.url ?: ""
-                site.visibility = View.VISIBLE
-                launcher.visibility = View.GONE
-                setBackgroundSession(true)
-            } else {
-                site.visibility = View.GONE
-                launcher.visibility = View.VISIBLE
-            }
+        val launcherState = savedInstanceState?.getBundle("launcher_state")
+        val siteState = savedInstanceState?.getBundle("site_state")
+        if (siteState != null) site.restoreState(siteState)
+        if (site.url != null) {
+            activeSiteUrl = site.url ?: ""
+            if (launcherState == null || launcher.restoreState(launcherState) == null) launcher.loadUrl(START_PAGE + "#wait")
+            showSite()
+            if (!savedInstanceState!!.getBoolean("showing_site", false)) showSettings()
         } else {
-            // the start page opens the last address by itself, unless a chat is being opened
             val opened = openFromNotification(intent)
-            launcher.loadUrl("file:///android_asset/index.html" + if (opened) "#wait" else "")
-            if (!opened) BackgroundSessionService.update(this)
+            // without a known server the start page is shown; it opens the last address of older versions by itself
+            launcher.loadUrl(START_PAGE + if (opened || address.isNotEmpty()) "#wait" else "")
+            if (!opened) {
+                if (address.isNotEmpty()) openSite(address) else BackgroundSessionService.update(this)
+            }
+            if (intent.action == ACTION_SETTINGS && address.isNotEmpty()) showSettings()
         }
     }
 
@@ -907,7 +934,7 @@ class MainActivity : Activity() {
     // a tap on a notification
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openFromNotification(intent)
+        if (intent.action == ACTION_SETTINGS) showSettings() else openFromNotification(intent)
     }
 
     private fun openFromNotification(intent: Intent): Boolean {
@@ -915,8 +942,7 @@ class MainActivity : Activity() {
         val chat = intent.getStringExtra(UnreadNotifications.EXTRA_CHAT)
         if (chat != null) UnreadNotifications.opened(chat)
         if (UnreadNotifications.live) {
-            launcher.visibility = View.GONE
-            site.visibility = View.VISIBLE
+            showSite()
             if (chat != null) runUnreadCommand(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
             return true
         }
@@ -998,44 +1024,225 @@ class MainActivity : Activity() {
             return
         }
         activeSiteUrl = url
+        handler.removeCallbacks(retry)
+        showSite()
+        showCover(getString(R.string.page_connecting), "", false)
+        val id = ++opening
+        if (!known(url)) { loadPage(url); return }
+        PageCopy.reachable(url) { ok ->
+            if (id != opening || isDestroyed) return@reachable
+            if (ok) loadPage(url) else pageFailed(url, getString(R.string.page_no_connection), true)
+        }
+    }
+
+    private fun loadPage(url: String) {
+        opening++
+        copyWanted = false
+        copyShown = false
+        opened = false
+        failedUrl = null
+        clearHistory = true
+        site.settings.cacheMode = WebSettings.LOAD_DEFAULT
+        site.loadUrl(url)
+    }
+
+    private fun openCopy(chat: String?) {
+        opening++
+        copyWanted = true
+        copyShown = false
+        opened = false
+        failedUrl = null
+        clearHistory = true
+        site.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK // pictures and scripts of the copy
+        val url = Uri.parse(PageCopy.url).buildUpon()
+        if (chat != null) url.appendQueryParameter("chat", chat)
+        site.loadUrl(url.build().toString())
+    }
+
+    private fun known(url: String): Boolean {
+        val origin = PageCopy.origin(url)
+        return (address.isNotEmpty() && PageCopy.origin(address) == origin) || (Watch.url.isNotEmpty() && PageCopy.origin(Watch.url) == origin)
+    }
+
+    /** An error page of the browser is never shown: the copy of the chats, or a note until the server answers. */
+    private fun pageFailed(url: String, reason: String, network: Boolean) {
+        if (isDestroyed) return
+        failedUrl = url
+        opened = false
+        if (!known(url)) {
+            if (pendingAddress != null || address.isEmpty()) {
+                returnHomeAfterError(url, reason)
+            } else {
+                // a link to another site
+                Toast.makeText(this, R.string.page_link_failed, Toast.LENGTH_SHORT).show()
+                openSite(address)
+            }
+            return
+        }
+        showCover(getString(R.string.page_connecting), "", false)
+        if (network && !copyWanted && PageCopy.has(url)) {
+            openCopy(Uri.parse(url).getQueryParameter("chat"))
+            return
+        }
+        copyWanted = false
+        copyShown = false
+        showCover(if (network) getString(R.string.page_no_connection) else reason, getString(R.string.page_retrying), true)
+        retryLater()
+    }
+
+    // what is on the screen: a page of the server, the copy or an error
+    private fun checkPage(finished: Boolean) {
+        site.evaluateJavascript("[location.href,!!window.${PageCopy.MARK}]") { value ->
+            if (isDestroyed) return@evaluateJavascript
+            val page = try { org.json.JSONArray(value) } catch (_: org.json.JSONException) { return@evaluateJavascript }
+            if (!page.optString(0).startsWith("http")) return@evaluateJavascript
+            val copy = page.optBoolean(1)
+            if (!copy && (copyWanted || failedUrl != null)) return@evaluateJavascript
+            if (clearHistory) { clearHistory = false; site.clearHistory() }
+            opened = true
+            hideCover()
+            if (copy) {
+                copyShown = true
+                failedUrl = null
+                if (finished) {
+                    copyWanted = false
+                    site.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    retryLater()
+                }
+                return@evaluateJavascript
+            }
+            copyShown = false
+            pendingAddress?.let { address = it }
+            pendingAddress = null
+            if (finished) {
+                handler.removeCallbacks(copyPage)
+                handler.postDelayed(copyPage, COPY_DELAY)
+            }
+        }
+    }
+
+    private fun takeCopy() {
+        val url = site.url ?: return
+        if (copyShown || covered || !known(url)) return
+        // other pages of the server are not requested twice
+        site.evaluateJavascript("!!document.getElementById('tm_list')") { if (it == "true") PageCopy.fetch(url, site.settings.userAgentString) }
+    }
+
+    private fun retryLater() {
+        handler.removeCallbacks(retry)
+        if (started) handler.postDelayed(retry, RETRY_DELAY)
+    }
+
+    private fun reconnect() {
+        handler.removeCallbacks(retry)
+        val id = opening
+        if (copyShown) {
+            PageCopy.fetch(PageCopy.url, site.settings.userAgentString) { result ->
+                if (id != opening || !copyShown || isDestroyed) return@fetch
+                when (result) {
+                    PageCopy.Result.FAILED -> retryLater()
+                    PageCopy.Result.OTHER -> loadPage(address.ifEmpty { Watch.url })
+                    PageCopy.Result.SAVED -> { copyShown = false; catchUp() }
+                }
+            }
+        } else if (covered && failedUrl != null) {
+            val url = failedUrl ?: return
+            PageCopy.reachable(url) { ok ->
+                if (id != opening || !covered || isDestroyed) return@reachable
+                if (ok) loadPage(url) else retryLater()
+            }
+        }
+    }
+
+    // The scripts of the copy work on: get the news and the pictures that have not loaded.
+    // A new page only if a script is missing and no chat is open
+    private fun catchUp() {
+        site.evaluateJavascript(
+            "(function(){var app=document.getElementById('tg_app');" +
+                "if(window.${PageCopy.MARK}Broken&&!(app&&app.classList.contains('tg-open'))&&!document.querySelector('.tg-show'))return true;" +
+                "document.querySelectorAll('img').forEach(function(i){if(i.complete&&!i.naturalWidth&&i.getAttribute('src'))i.src=i.src});" +
+                "if(window.tmRefresh)tmRefresh();return false})()"
+        ) { reload -> if (reload == "true" && !isDestroyed) loadPage(address.ifEmpty { Watch.url }) }
+    }
+
+    private fun createCover() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(32), dp(24), dp(32), dp(24))
+            setBackgroundColor(Color.rgb(24, 26, 32))
+            isClickable = true
+            visibility = View.GONE
+        }
+        fun text(size: Float, color: Int) = TextView(this).apply {
+            textSize = size
+            setTextColor(color)
+            gravity = android.view.Gravity.CENTER
+            box.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+        fun button(title: Int, action: () -> Unit) = Button(this).apply {
+            setText(title)
+            setOnClickListener { action() }
+            box.addView(this, LinearLayout.LayoutParams(dp(220), -2).apply { topMargin = dp(8) })
+        }
+        coverTitle = text(18f, Color.WHITE)
+        coverNote = text(14f, Color.rgb(174, 182, 194))
+        coverRetry = button(R.string.page_retry) { reconnect() }
+        button(R.string.app_settings) { showSettings() }
+        cover = box
+        root.addView(box, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun showCover(title: String, note: String, failed: Boolean) {
+        val box = cover ?: return
+        coverTitle?.text = title
+        coverNote?.text = note
+        coverRetry?.visibility = if (failed) View.VISIBLE else View.GONE
+        // a quick start: nothing blinks
+        for (i in 0 until box.childCount) box.getChildAt(i).apply {
+            animate().cancel()
+            if (failed) alpha = 1f
+            else if (!covered) { alpha = 0f; animate().alpha(1f).setStartDelay(800).setDuration(200).start() }
+        }
+        covered = true
+        box.visibility = site.visibility
+    }
+
+    private fun hideCover() {
+        covered = false
+        cover?.visibility = View.GONE
+    }
+
+    private fun showSite() {
         launcher.visibility = View.GONE
         site.visibility = View.VISIBLE
+        cover?.visibility = if (covered) View.VISIBLE else View.GONE
         setBackgroundSession(true)
-        site.loadUrl(url)
+    }
+
+    private fun showSettings() {
+        site.visibility = View.GONE
+        cover?.visibility = View.GONE
+        launcher.visibility = View.VISIBLE
+        fillSettings()
+        showWatch()
+    }
+
+    private fun closeSettingsPage() {
+        launcher.evaluateJavascript("window.majordomoCancelRetry && window.majordomoCancelRetry()", null)
+        pendingAddress = null
+        if (opened || (covered && failedUrl?.let { known(it) } == true)) showSite() else openSite(address)
+    }
+
+    private fun fillSettings() {
+        if (address.isEmpty()) return
+        val json = org.json.JSONObject().put("address", address).put("back", getString(R.string.settings_back))
+        launcher.evaluateJavascript("window.majordomoSettings && window.majordomoSettings($json)", null)
     }
 
     private fun setBackgroundSession(open: Boolean) {
         Watch.session = open
         BackgroundSessionService.update(this)
-    }
-
-    private fun handleMainFrameNetworkError(url: String, reason: String) {
-        runOnUiThread {
-            if (site.visibility != View.VISIBLE) return@runOnUiThread
-            if (offlineCacheFallbackInProgress) {
-                offlineCacheFallbackInProgress = false
-                site.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                returnHomeAfterError(url, reason)
-                return@runOnUiThread
-            }
-
-            val cachedUrl = lastSuccessfulSiteUrl.takeIf { it.isNotBlank() } ?: url
-            if (cachedUrl.isBlank()) {
-                returnHomeAfterError(url, reason)
-                return@runOnUiThread
-            }
-
-            // Retry from WebView's disk cache first. This keeps the last usable page
-            // available during short network outages; dynamic server data may be stale.
-            offlineCacheFallbackInProgress = true
-            site.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-            site.loadUrl(cachedUrl)
-            Toast.makeText(
-                this@MainActivity,
-                "Нет сети. Пробуем открыть сохранённую страницу…",
-                Toast.LENGTH_SHORT
-            ).show()
-        }
     }
 
     private fun returnHomeAfterError(url: String, reason: String) {
@@ -1045,8 +1252,9 @@ class MainActivity : Activity() {
             // still report the previous URL, causing the fallback to be silently skipped.
             if (site.visibility != View.VISIBLE) return@runOnUiThread
             site.stopLoading()
-            site.visibility = View.GONE
-            launcher.visibility = View.VISIBLE
+            pendingAddress = null
+            hideCover()
+            showSettings()
             setBackgroundSession(false)
             launcher.evaluateJavascript(
                 "window.majordomoShowError && window.majordomoShowError(" +
@@ -1109,7 +1317,25 @@ class MainActivity : Activity() {
 
         @android.webkit.JavascriptInterface
         fun openSite(url: String) {
-            runOnUiThread { this@MainActivity.openSite(url) }
+            runOnUiThread {
+                pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
+                this@MainActivity.openSite(url)
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun openSettings() {
+            runOnUiThread { showSettings() }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun closeSettings() {
+            runOnUiThread { if (launcher.visibility == View.VISIBLE && address.isNotEmpty()) closeSettingsPage() }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun forgetSite(url: String) {
+            runOnUiThread { if (launcher.visibility == View.VISIBLE && url == address) { address = ""; PageCopy.delete() } }
         }
 
         @android.webkit.JavascriptInterface
@@ -1889,6 +2115,10 @@ class MainActivity : Activity() {
 
 
     private companion object {
+        const val ACTION_SETTINGS = "com.majordomo.messenger.SETTINGS"
+        private const val START_PAGE = "file:///android_asset/index.html"
+        private const val RETRY_DELAY = 10_000L
+        private const val COPY_DELAY = 3_000L
         const val MAX_UPLOAD_PHOTO_BYTES = 1_800_000L
         // Matches the current MajorDoMo media page's 50 MiB file/video limit.
         const val MAX_UPLOAD_VIDEO_BYTES = 50L * 1024L * 1024L
@@ -2177,17 +2407,34 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     @Suppress("DEPRECATION") // Preserve existing back-navigation behavior on all supported API levels.
     override fun onBackPressed() {
-        if (::site.isInitialized && site.visibility == View.VISIBLE) {
-            if (site.canGoBack()) site.goBack() else {
+        if (!::site.isInitialized) { super.onBackPressed(); return }
+        when {
+            site.visibility != View.VISIBLE -> if (address.isNotEmpty()) closeSettingsPage() else super.onBackPressed()
+            pendingAddress != null && covered -> { // the first connection is cancelled
+                opening++
                 site.stopLoading()
-                site.visibility = View.GONE
-                launcher.visibility = View.VISIBLE
+                pendingAddress = null
+                hideCover()
+                showSettings()
+                setBackgroundSession(false)
             }
-        } else if (::launcher.isInitialized && launcher.canGoBack()) {
-            launcher.goBack()
-        } else {
-            super.onBackPressed()
+            !covered && site.canGoBack() -> site.goBack()
+            else -> moveTaskToBack(true) // the page stays open
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        if (copyShown || (covered && failedUrl != null)) reconnect()
+    }
+
+    override fun onStop() {
+        started = false
+        handler.removeCallbacks(retry)
+        handler.removeCallbacks(copyPage)
+        takeCopy() // with the latest messages
+        super.onStop()
     }
 
     override fun onPause() {
@@ -2209,6 +2456,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)
         pendingChooserParams = null
