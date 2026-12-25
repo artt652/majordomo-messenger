@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <application android:allowBackup="true" android:icon="@mipmap/ic_launcher" android:label="Majordomo Message" android:theme="@android:style/Theme.Material.NoActionBar" android:usesCleartextTraffic="true" android:supportsRtl="true">
@@ -24,6 +26,12 @@
             <intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter>
         </activity>
         <receiver android:name=".UnreadActionReceiver" android:exported="false" />
+        <receiver android:name=".WatchReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <service
             android:name=".BackgroundSessionService"
             android:exported="false"
@@ -31,7 +39,7 @@
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep the user-opened Majordomo WebView session active while the app is in the background." />
+                android:value="Keep the user-opened Majordomo WebView session active while the app is in the background and, if the user turns it on, watch the user's own server for new messages after the app is closed." />
         </service>
     </application>
 </manifest>

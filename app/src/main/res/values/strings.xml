@@ -20,4 +20,15 @@
     <string name="not_sent">Не отправлено: %s</string>
     <string name="reply_failed">Ответ не отправлен. Проверьте связь или откройте приложение</string>
     <string name="read_failed">Не удалось отметить прочитанным</string>
+    <string name="background_channel">Работа в фоне</string>
+    <string name="background_channel_note">Приложение работает в фоне: страница открыта или ожидаются новые сообщения</string>
+    <string name="background_session">Страница открыта, приложение работает в фоне</string>
+    <string name="watch_ok">Ожидаются новые сообщения</string>
+    <string name="watch_no_network">Нет сети</string>
+    <string name="watch_no_server">Нет связи с сервером</string>
+    <string name="watch_no_access">Сервер не узнал пользователя. Откройте «Сообщения» по своему ключу</string>
+    <string name="watch_title">Уведомления после закрытия</string>
+    <string name="watch_note">Новые сообщения приходят, даже если приложение закрыто или телефон перезагружен. Немного расходует батарею</string>
+    <string name="watch_open_first">Заработают, когда вы откроете «Сообщения» в приложении</string>
+    <string name="watch_battery">Разрешить работу без ограничений батареи</string>
 </resources>

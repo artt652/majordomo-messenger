@@ -132,6 +132,7 @@ class MainActivity : Activity() {
         CookieManager.getInstance().setAcceptCookie(true)
         UnreadNotifications.init(this)
         UnreadNotifications.page = ::runUnreadCommand
+        UnreadNotifications.onLive = { BackgroundSessionService.update(applicationContext) }
 
         root = FrameLayout(this)
         // Keep the system bars clear of the WebView. Soft-keyboard resizing is
@@ -267,12 +268,16 @@ class MainActivity : Activity() {
                 activeSiteUrl = site.url ?: ""
                 site.visibility = View.VISIBLE
                 launcher.visibility = View.GONE
+                setBackgroundSession(true)
             } else {
                 site.visibility = View.GONE
                 launcher.visibility = View.VISIBLE
             }
         } else {
-            launcher.loadUrl("file:///android_asset/index.html")
+            // the start page opens the last address by itself, unless a chat is being opened
+            val opened = openFromNotification(intent)
+            launcher.loadUrl("file:///android_asset/index.html" + if (opened) "#wait" else "")
+            if (!opened) BackgroundSessionService.update(this)
         }
     }
 
@@ -898,12 +903,42 @@ class MainActivity : Activity() {
     // a tap on a notification
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (!intent.hasExtra(UnreadNotifications.EXTRA_CHAT) || activeSiteUrl.isBlank()) return
-        launcher.visibility = View.GONE
-        site.visibility = View.VISIBLE
-        val chat = intent.getStringExtra(UnreadNotifications.EXTRA_CHAT) ?: return
-        UnreadNotifications.opened(chat)
-        runUnreadCommand(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
+        openFromNotification(intent)
+    }
+
+    private fun openFromNotification(intent: Intent): Boolean {
+        if (!intent.hasExtra(UnreadNotifications.EXTRA_CHAT) || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return false
+        val chat = intent.getStringExtra(UnreadNotifications.EXTRA_CHAT)
+        if (chat != null) UnreadNotifications.opened(chat)
+        if (UnreadNotifications.live) {
+            launcher.visibility = View.GONE
+            site.visibility = View.VISIBLE
+            if (chat != null) runUnreadCommand(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
+            return true
+        }
+        if (Watch.url.isEmpty()) return false
+        openSite(Watch.url + (if (chat != null) "?chat=" + Uri.encode(chat) else ""))
+        return true
+    }
+
+    // "Notifications after closing" on the start page; the texts are in the resources
+    private fun watchSettings(): org.json.JSONObject {
+        val power = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+        val limited = Watch.enabled && !power.isIgnoringBatteryOptimizations(packageName)
+        return org.json.JSONObject()
+            .put("enabled", Watch.enabled)
+            .put("title", getString(R.string.watch_title))
+            .put("note", getString(if (Watch.url.isEmpty()) R.string.watch_open_first else R.string.watch_note))
+            .put("battery", if (limited) getString(R.string.watch_battery) else "")
+    }
+
+    @SuppressLint("BatteryLife") // the user asks for it with a button
+    private fun askBattery() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {}
+        }
     }
 
     private fun normalizeUrl(raw: String): String? {
@@ -925,26 +960,13 @@ class MainActivity : Activity() {
         activeSiteUrl = url
         launcher.visibility = View.GONE
         site.visibility = View.VISIBLE
-        startBackgroundSession()
+        setBackgroundSession(true)
         site.loadUrl(url)
     }
 
-    private fun startBackgroundSession() {
-        val intent = Intent(this, BackgroundSessionService::class.java).setAction(BackgroundSessionService.ACTION_START)
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent)
-            else startService(intent)
-        } catch (_: Exception) {
-            // The WebView remains usable even if background execution is restricted by the OS.
-        }
-    }
-
-    private fun stopBackgroundSession() {
-        try {
-            startService(Intent(this, BackgroundSessionService::class.java).setAction(BackgroundSessionService.ACTION_STOP))
-        } catch (_: Exception) {
-            stopService(Intent(this, BackgroundSessionService::class.java))
-        }
+    private fun setBackgroundSession(open: Boolean) {
+        Watch.session = open
+        BackgroundSessionService.update(this)
     }
 
     private fun handleMainFrameNetworkError(url: String, reason: String) {
@@ -985,7 +1007,7 @@ class MainActivity : Activity() {
             site.stopLoading()
             site.visibility = View.GONE
             launcher.visibility = View.VISIBLE
-            stopBackgroundSession()
+            setBackgroundSession(false)
             launcher.evaluateJavascript(
                 "window.majordomoShowError && window.majordomoShowError(" +
                     org.json.JSONObject.quote(url) + "," + org.json.JSONObject.quote(reason) + ")",
@@ -1024,6 +1046,25 @@ class MainActivity : Activity() {
                 UnreadNotifications.update(json)
                 if (UnreadNotifications.hasUnread()) requestNotifications(0)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun watch(): String = watchSettings().toString()
+
+        @android.webkit.JavascriptInterface
+        fun setWatch(enabled: Boolean) {
+            runOnUiThread {
+                if (launcher.visibility != View.VISIBLE) return@runOnUiThread
+                Watch.enabled = enabled
+                if (enabled) requestNotifications(0)
+                BackgroundSessionService.update(this@MainActivity)
+                if (!enabled && !UnreadNotifications.live) UnreadNotifications.clear()
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun allowBackground() {
+            runOnUiThread { if (launcher.visibility == View.VISIBLE) askBattery() }
         }
 
         @android.webkit.JavascriptInterface
@@ -2125,6 +2166,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         UnreadNotifications.foreground = true
+        launcher.evaluateJavascript("window.majordomoWatch && window.majordomoWatch()", null)
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
             site.resumeTimers()
@@ -2145,8 +2187,11 @@ class MainActivity : Activity() {
         permissionRequestInProgress = false
         CookieManager.getInstance().flush()
         if (UnreadNotifications.page == ::runUnreadCommand) {
-            UnreadNotifications.page = null
-            if (!isChangingConfigurations) UnreadNotifications.clear()
+            if (!isChangingConfigurations) {
+                Watch.session = false
+                UnreadNotifications.pageGone()
+                BackgroundSessionService.update(this)
+            } else UnreadNotifications.page = null
         }
         mediaControls?.release()
         mediaControls = null

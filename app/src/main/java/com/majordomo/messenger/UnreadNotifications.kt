@@ -32,7 +32,7 @@ import org.json.JSONObject
 
 /**
  * Unread chats in the notification shade: one notification per chat with "Reply" and "Mark as read".
- * The page tells what is unread (MajordomoApp.unread) and carries out the buttons (tmAppCommand).
+ * The page tells what is unread (MajordomoApp.unread) and carries out the buttons (tmAppCommand); without the page - Watch.
  * Lives as long as the process: a recreated activity must not alert about known messages again.
  */
 @SuppressLint("StaticFieldLeak") // application context only
@@ -70,6 +70,10 @@ object UnreadNotifications {
     private val main = Handler(Looper.getMainLooper())
     private var chats = emptyList<Chat>()
     private var fromPage = false
+    /** The page is open and tells about its chats. */
+    val live: Boolean get() = fromPage && page != null
+    /** The page has appeared or gone. */
+    var onLive: (() -> Unit)? = null
     private val alerted = HashMap<String, Long>() // the newest message there was a sound for
     private val dismissed = HashMap<String, Long>() // swiped away or being marked as read
     private val failed = HashMap<String, String>() // replies that were not sent
@@ -77,11 +81,17 @@ object UnreadNotifications {
     private val commands = HashMap<String, Command>()
     private var commandId = 0
     private val shown = HashMap<String, String>() // what each notification shows: the same is not sent again
-    private val forget = Runnable { chats = emptyList(); show() }
+    private val forget = Runnable {
+        // not a page of "Messages": the server is watched without it
+        onLive?.invoke()
+        if (!Watch.wanted) { chats = emptyList(); show() }
+    }
 
     fun init(from: Context) {
         if (::context.isInitialized) return
         context = from.applicationContext
+        Watch.init(context)
+        restore()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(
@@ -116,10 +126,15 @@ object UnreadNotifications {
     fun hasUnread(): Boolean = chats.isNotEmpty()
 
     /** List of unread chats from the page. */
-    fun update(json: String) {
+    fun update(json: String, page: Boolean = true) {
         val list = try { parse(json) } catch (_: JSONException) { return }
-        main.removeCallbacks(forget)
-        fromPage = true
+        if (page) {
+            main.removeCallbacks(forget)
+            Watch.remember(JSONObject(json))
+            val was = fromPage
+            fromPage = true
+            if (!was) onLive?.invoke()
+        } else if (live) return
         chats = list
         val keys = list.map { it.key }.toSet()
         failed.keys.retainAll(keys)
@@ -130,7 +145,7 @@ object UnreadNotifications {
     fun refresh() = show(silent = true)
 
     /** Tapped: the system has removed it, it comes back if the chat stays unread. */
-    fun opened(key: String) { shown.remove(key) }
+    fun opened(key: String) { if (key in shown) shown[key] = "" }
 
     /** Another page is being opened: until it tells about its chats, only its title is known. */
     fun pageStarted() { fromPage = false }
@@ -141,7 +156,7 @@ object UnreadNotifications {
         val manager = NotificationManagerCompat.from(context)
         main.removeCallbacks(forget)
         // a page of "Messages" that is loading tells about the chats a little later
-        if (chats.isNotEmpty()) main.postDelayed(forget, TITLE_DELAY)
+        if (chats.isNotEmpty() || Watch.enabled) main.postDelayed(forget, TITLE_DELAY)
         if (count <= 0 || chats.isNotEmpty()) { manager.cancel(COUNT_ID); return }
         notify(COUNT_ID, NotificationCompat.Builder(context, COUNT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -153,10 +168,18 @@ object UnreadNotifications {
             .setContentIntent(open(null)))
     }
 
-    /** The page is gone: nobody updates the notifications or answers their buttons. */
-    fun clear() {
+    /** The page is gone. Nobody updates the notifications or answers their buttons, unless the server is watched. */
+    fun pageGone() {
         main.removeCallbacks(forget)
         fromPage = false
+        page = null
+        commands.keys.toList().forEach { done(it, false) }
+        onLive?.invoke()
+        if (!Watch.wanted) clear()
+    }
+
+    fun clear() {
+        main.removeCallbacks(forget)
         chats = emptyList()
         commands.clear()
         replied.clear()
@@ -165,17 +188,30 @@ object UnreadNotifications {
         val manager = NotificationManagerCompat.from(context)
         manager.cancel(COUNT_ID)
         manager.cancel(SUMMARY_ID)
-        // left by a process that was killed
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).activeNotifications
-                .filter { it.tag != null && it.id == SUMMARY_ID }.forEach { manager.cancel(it.tag, it.id) }
+    }
+
+    // The process was killed and has started again: its notifications are still there,
+    // and there must be no sound for the messages that are already known
+    private fun restore() {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).activeNotifications
+            .filter { it.tag != null && it.id == SUMMARY_ID }.forEach { shown[it.tag] = "" }
+        listOf("alerted" to alerted, "dismissed" to dismissed).forEach { (name, map) ->
+            val json = try { JSONObject(prefs().getString(name, "{}") ?: "{}") } catch (_: JSONException) { JSONObject() }
+            json.keys().forEach { map[it] = json.optLong(it) }
         }
     }
+
+    private fun save() {
+        prefs().edit().putString("alerted", JSONObject(alerted as Map<*, *>).toString())
+            .putString("dismissed", JSONObject(dismissed as Map<*, *>).toString()).apply()
+    }
+
+    private fun prefs() = context.getSharedPreferences("unread", Context.MODE_PRIVATE)
 
     /** Buttons of the notifications. */
     fun action(action: String, key: String, last: Long, text: String) {
         when (action) {
-            ACTION_DISMISS -> { dismissed[key] = last; shown.remove(key) }
+            ACTION_DISMISS -> { dismissed[key] = last; shown.remove(key); save() }
             ACTION_READ -> read(listOf(key), key)
             ACTION_READ_ALL -> read(chats.map { it.key }, "")
             ACTION_REPLY -> {
@@ -199,7 +235,8 @@ object UnreadNotifications {
         val id = (++commandId).toString()
         commands[id] = command
         val json = JSONObject().put("id", id).put("action", command.action).put("chat", command.chat).put("text", command.text)
-        if (page?.invoke(json) != true) { done(id, false); return }
+        val accepted = if (live) page?.invoke(json) == true else Watch.command(json, chats.map { it.key })
+        if (!accepted) { done(id, false); return }
         main.postDelayed({ done(id, false) }, COMMAND_TIMEOUT)
     }
 
@@ -273,6 +310,7 @@ object UnreadNotifications {
             shown[chat.key] = state
         }
         if (grouped) summary(visible, locked) else manager.cancel(SUMMARY_ID)
+        save()
     }
 
     private fun base(): NotificationCompat.Builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -405,6 +443,8 @@ object UnreadNotifications {
 class UnreadActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         UnreadNotifications.init(context)
+        // the process could be killed: a tap lets the service start again
+        if (Watch.wanted && !Watch.running) BackgroundSessionService.update(context)
         UnreadNotifications.action(
             intent.action ?: return,
             intent.getStringExtra(UnreadNotifications.EXTRA_CHAT) ?: "",

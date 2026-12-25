@@ -29,6 +29,7 @@ button:active{opacity:.8}
 .recent-item small{color:var(--muted);font-size:11px}
 .delete-address{flex:0 0 44px;min-width:44px;min-height:44px;padding:0;border:1px solid var(--danger-border);border-radius:12px;background:var(--danger-bg);color:#bd3434;font-size:20px;line-height:1}
 .delete-address:active{background:var(--danger-pressed)}
+.diagnostics-option[hidden],.scan-qr[hidden]{display:none}
 .scan-qr{width:100%;margin-top:10px;border:1px solid var(--border);background:transparent;color:var(--blue);min-height:44px}
 .diagnostics-option{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;font-weight:500;color:var(--muted);line-height:1.4}
 .diagnostics-option input{flex:0 0 auto;width:18px;height:18px;margin:0;accent-color:var(--blue)}
@@ -68,6 +69,11 @@ button:active{opacity:.8}
    </div>
    <div id="message">Введите адрес, чтобы открыть сайт в полноэкранном режиме.</div>
    <button id="scan-qr" class="scan-qr" type="button">▦ Сканировать QR-код</button>
+   <label class="diagnostics-option" for="watch" id="watch-row" hidden>
+    <input id="watch" type="checkbox">
+    <span><b id="watch-title"></b><br><span id="watch-note"></span></span>
+   </label>
+   <button id="watch-battery" class="scan-qr" type="button" hidden></button>
    <label class="diagnostics-option" for="media-diagnostics">
     <input id="media-diagnostics" type="checkbox">
     <span>Включить диагностику камеры и микрофона</span>
@@ -133,10 +139,25 @@ button:active{opacity:.8}
  window.majordomoInvalidUrl=function(){message.textContent='Проверьте адрес: нужен адрес сайта с http:// или https://';home.style.display='flex';viewer.style.display='none'};
  window.majordomoGoBack=function(){if(viewer.style.display==='block'){try{site.contentWindow.history.back()}catch(e){returnHome('Возврат на главную страницу',currentUrl)}}else{input.focus()}};
  window.addEventListener('message',e=>{if(e.data&&e.data.type==='majordomo-error')returnHome('Сайт сообщил об ошибке.',currentUrl)});
+ // Notifications after the app is closed: the state and the texts come from the app
+ const watch=document.getElementById('watch'), battery=document.getElementById('watch-battery');
+ window.majordomoWatch=function(){
+  if(!window.MajordomoApp||typeof MajordomoApp.watch!=='function')return;
+  const s=JSON.parse(MajordomoApp.watch());
+  document.getElementById('watch-row').hidden=false;
+  watch.checked=s.enabled;
+  document.getElementById('watch-title').textContent=s.title;
+  document.getElementById('watch-note').textContent=s.note;
+  battery.textContent=s.battery;battery.hidden=!s.battery;
+ };
+ watch.addEventListener('change',()=>{MajordomoApp.setWatch(watch.checked);setTimeout(window.majordomoWatch,300)});
+ battery.addEventListener('click',()=>MajordomoApp.allowBackground());
+ window.majordomoWatch();
  renderRecent();
  // Automatically reopen the last-used server when the app starts.
  const savedAddress=readRecent()[0];
- if(savedAddress){
+ if(savedAddress&&location.hash==='#wait')input.value=savedAddress;
+ else if(savedAddress){
    input.value=savedAddress;
    message.textContent='Автоматическое подключение к '+hostLabel(savedAddress)+'…';
    setTimeout(()=>openSite(savedAddress),350);
