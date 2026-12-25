@@ -5,4 +5,19 @@
     <string name="media_play">Продолжить</string>
     <string name="media_pause">Пауза</string>
     <string name="media_next">Следующий трек</string>
+    <string name="messages_channel">Сообщения</string>
+    <string name="messages_channel_note">Новые сообщения чатов: звук и всплывающее окно</string>
+    <string name="unread_channel">Непрочитанные сообщения</string>
+    <string name="unread_channel_note">Только число непрочитанных, если страница не сообщает о чатах</string>
+    <string name="unread_count">Непрочитанных: %d</string>
+    <string name="new_message">Новое сообщение</string>
+    <string name="chat_line">%1$s: %2$s</string>
+    <string name="you">Вы</string>
+    <string name="reply">Ответить</string>
+    <string name="reply_hint">Сообщение</string>
+    <string name="mark_read">Прочитано</string>
+    <string name="mark_all_read">Прочитать все</string>
+    <string name="not_sent">Не отправлено: %s</string>
+    <string name="reply_failed">Ответ не отправлен. Проверьте связь или откройте приложение</string>
+    <string name="read_failed">Не удалось отметить прочитанным</string>
 </resources>

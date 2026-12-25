@@ -16,9 +16,6 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.AudioFormat
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.DownloadManager
 import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
@@ -64,7 +61,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.core.app.NotificationCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.zxing.ResultPoint
@@ -117,8 +113,7 @@ class MainActivity : Activity() {
     private val voiceRecordingPermissionRequestCode = 303
     private var pendingUnreadCount: Int? = null
     private var mediaControls: MediaControls? = null
-    private val unreadNotificationId = 7301
-    private val unreadChannelId = "majordomo_unread_messages"
+    private var notificationsAsked = false
 
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION") // Keep status/navigation bar colors for devices below API 35.
@@ -135,7 +130,8 @@ class MainActivity : Activity() {
         WindowInsetsControllerCompat(window, window.decorView).isAppearanceLightStatusBars = false
 
         CookieManager.getInstance().setAcceptCookie(true)
-        createUnreadNotificationChannel()
+        UnreadNotifications.init(this)
+        UnreadNotifications.page = ::runUnreadCommand
 
         root = FrameLayout(this)
         // Keep the system bars clear of the WebView. Soft-keyboard resizing is
@@ -192,6 +188,7 @@ class MainActivity : Activity() {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 if (!url.isNullOrBlank() && url.startsWith("http")) activeSiteUrl = url
+                UnreadNotifications.pageStarted()
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
@@ -859,29 +856,11 @@ class MainActivity : Activity() {
         qrScannerOverlay?.visibility = View.GONE
     }
 
-    private fun createUnreadNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                unreadChannelId,
-                "Непрочитанные сообщения",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Индикатор непрочитанных сообщений Majordomo"
-                setShowBadge(true)
-                setSound(null, null)
-                enableVibration(false)
-                enableLights(false)
-            }
-            manager.createNotificationChannel(channel)
-        }
-    }
-
     private fun parseUnreadCount(title: String): Int {
         // Common title formats: "(3) Majordomo", "Majordomo (3)", "3 - Majordomo",
         // "[3] Majordomo", or "3 непрочитанных сообщения".
         val patterns = listOf(
-            Regex("[\\[(](\\d{1,5})[\\])]"), // count anywhere in (3) or [3]
+            Regex("[\\[(](\\d{1,5})\\+?[\\])]"), // count anywhere in (3), [3] or (99+)
             Regex("^\\s*(\\d{1,5})\\s*[-:|—–]\\s*"),
             Regex("^\\s*(\\d{1,5})\\s+(?:непрочитан|unread)", RegexOption.IGNORE_CASE)
         )
@@ -894,49 +873,37 @@ class MainActivity : Activity() {
 
     private fun updateUnreadBadge(count: Int) {
         runOnUiThread {
-            if (count <= 0) {
-                pendingUnreadCount = null
-                if (Build.VERSION.SDK_INT < 33 ||
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
-                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(unreadNotificationId)
-                }
-                return@runOnUiThread
-            }
-
-            if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                pendingUnreadCount = count
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
-                return@runOnUiThread
-            }
-
-            val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-            val pendingIntent = launchIntent?.let {
-                PendingIntent.getActivity(
-                    this,
-                    0,
-                    it,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            }
-            val notification = NotificationCompat.Builder(this, unreadChannelId)
-                .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("Majordomo Message")
-                .setContentText(if (count == 1) "1 непрочитанное сообщение" else "$count непрочитанных сообщений")
-                .setNumber(count)
-                .setBadgeIconType(NotificationCompat.BADGE_ICON_SMALL)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
-                .setOngoing(true)
-                .setContentIntent(pendingIntent)
-                .build()
-            try {
-                (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                    .notify(unreadNotificationId, notification)
-            } catch (_: SecurityException) {
-                // Notifications may be disabled by the user or device policy.
-            }
+            if (count > 0) requestNotifications(count)
+            UnreadNotifications.titleCount(count)
         }
+    }
+
+    // asked once, when there is something to show
+    private fun requestNotifications(count: Int) {
+        if (UnreadNotifications.allowed()) return
+        pendingUnreadCount = count
+        if (notificationsAsked || Build.VERSION.SDK_INT < 33) return
+        notificationsAsked = true
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
+    }
+
+    private fun runUnreadCommand(command: org.json.JSONObject): Boolean {
+        if (!::site.isInitialized) return false
+        site.evaluateJavascript("window.tmAppCommand ? (window.tmAppCommand($command), true) : false") { result ->
+            if (result != "true") UnreadNotifications.done(command.optString("id"), false)
+        }
+        return true
+    }
+
+    // a tap on a notification
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!intent.hasExtra(UnreadNotifications.EXTRA_CHAT) || activeSiteUrl.isBlank()) return
+        launcher.visibility = View.GONE
+        site.visibility = View.VISIBLE
+        val chat = intent.getStringExtra(UnreadNotifications.EXTRA_CHAT) ?: return
+        UnreadNotifications.opened(chat)
+        runUnreadCommand(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
     }
 
     private fun normalizeUrl(raw: String): String? {
@@ -1049,6 +1016,19 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun mediaSession(json: String) {
             runOnUiThread { mediaControls?.update(json) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun unread(json: String) {
+            runOnUiThread {
+                UnreadNotifications.update(json)
+                if (UnreadNotifications.hasUnread()) requestNotifications(0)
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun unreadDone(id: String, ok: Boolean) {
+            runOnUiThread { UnreadNotifications.done(id, ok) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2066,7 +2046,7 @@ class MainActivity : Activity() {
             val count = pendingUnreadCount
             pendingUnreadCount = null
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED && count != null) {
-                updateUnreadBadge(count)
+                if (UnreadNotifications.hasUnread()) UnreadNotifications.refresh() else UnreadNotifications.titleCount(count)
             }
             return
         }
@@ -2138,11 +2118,13 @@ class MainActivity : Activity() {
         // Persist session cookies when leaving the app; deliberately do not pause
         // WebView timers so supported web sessions can continue while backgrounded.
         CookieManager.getInstance().flush()
+        UnreadNotifications.foreground = false
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        UnreadNotifications.foreground = true
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
             site.resumeTimers()
@@ -2162,6 +2144,10 @@ class MainActivity : Activity() {
         pendingAndroidPermissions = emptyList()
         permissionRequestInProgress = false
         CookieManager.getInstance().flush()
+        if (UnreadNotifications.page == ::runUnreadCommand) {
+            UnreadNotifications.page = null
+            if (!isChangingConfigurations) UnreadNotifications.clear()
+        }
         mediaControls?.release()
         mediaControls = null
         if (::site.isInitialized) site.destroy()

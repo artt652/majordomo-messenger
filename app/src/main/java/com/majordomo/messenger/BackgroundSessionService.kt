@@ -66,6 +66,11 @@ class BackgroundSessionService : Service() {
             return START_NOT_STICKY
         }
 
+        // restarted by the system without the page: its notifications are out of date
+        if (intent == null) {
+            UnreadNotifications.init(this)
+            if (UnreadNotifications.page == null) UnreadNotifications.clear()
+        }
         acquireWakeLock()
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val pendingIntent = launchIntent?.let {
