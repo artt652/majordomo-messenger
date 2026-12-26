@@ -61,8 +61,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import com.google.zxing.ResultPoint
 import com.journeyapps.barcodescanner.BarcodeCallback
 import com.journeyapps.barcodescanner.BarcodeResult
@@ -72,6 +70,7 @@ import com.journeyapps.barcodescanner.camera.CameraSettings
 class MainActivity : Activity() {
     private lateinit var launcher: WebView
     private lateinit var site: WebView
+    private lateinit var page: SitePage // site and what works without the activity
     private lateinit var root: FrameLayout
     private var mediaDiagnosticsPanel: LinearLayout? = null
     private var mediaDiagnosticsToggleButton: Button? = null
@@ -136,7 +135,6 @@ class MainActivity : Activity() {
     private val notificationPermissionRequestCode = 501
     private val voiceRecordingPermissionRequestCode = 303
     private var pendingUnreadCount: Int? = null
-    private var mediaControls: MediaControls? = null
     private var notificationsAsked = false
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -156,9 +154,13 @@ class MainActivity : Activity() {
         CookieManager.getInstance().setAcceptCookie(true)
         PageCopy.init(this)
         UnreadNotifications.init(this)
-        UnreadNotifications.page = ::runUnreadCommand
+        val taken = SitePage.take(this) // plays since the app was swiped away
+        page = taken ?: SitePage(this)
+        site = page.view
+        UnreadNotifications.page = page.command
+        val app = applicationContext // the page may outlive the activity
         UnreadNotifications.onLive = {
-            BackgroundSessionService.update(applicationContext)
+            BackgroundSessionService.update(app)
             if (UnreadNotifications.live) Push.connect() // the address and the key are known for certain now
         }
         Push.onState = { showWatch() }
@@ -179,7 +181,6 @@ class MainActivity : Activity() {
             insets
         }
         launcher = WebView(this)
-        site = WebView(this)
 
         configureWebView(launcher)
         configureWebView(site)
@@ -187,9 +188,8 @@ class MainActivity : Activity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(launcher, true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(site, true)
 
-        launcher.addJavascriptInterface(PageBridge(), "MajordomoApp")
-        site.addJavascriptInterface(PageBridge(), "MajordomoApp")
-        installMediaControls()
+        launcher.addJavascriptInterface(PageBridge(this), "MajordomoApp")
+        if (taken == null && !page.installControls()) addMediaDiagnostic("MediaControls: WebView is too old (no DOCUMENT_START_SCRIPT)")
         launcher.webChromeClient = createMediaWebChromeClient(launcher)
         launcher.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
@@ -301,8 +301,14 @@ class MainActivity : Activity() {
 
         val launcherState = savedInstanceState?.getBundle("launcher_state")
         val siteState = savedInstanceState?.getBundle("site_state")
-        if (siteState != null) site.restoreState(siteState)
-        if (site.url != null) {
+        if (siteState != null && taken == null) site.restoreState(siteState)
+        if (taken != null) {
+            activeSiteUrl = site.url ?: ""
+            opened = true
+            launcher.loadUrl(START_PAGE + "#wait")
+            if (!openFromNotification(intent)) showSite()
+            if (intent.action == ACTION_SETTINGS) showSettings()
+        } else if (site.url != null) {
             activeSiteUrl = site.url ?: ""
             if (launcherState == null || launcher.restoreState(launcherState) == null) launcher.loadUrl(START_PAGE + "#wait")
             showSite()
@@ -931,14 +937,6 @@ class MainActivity : Activity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notificationPermissionRequestCode)
     }
 
-    private fun runUnreadCommand(command: org.json.JSONObject): Boolean {
-        if (!::site.isInitialized) return false
-        site.evaluateJavascript("window.tmAppCommand ? (window.tmAppCommand($command), true) : false") { result ->
-            if (result != "true") UnreadNotifications.done(command.optString("id"), false)
-        }
-        return true
-    }
-
     // a tap on a notification
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -951,7 +949,7 @@ class MainActivity : Activity() {
         if (chat != null) UnreadNotifications.opened(chat)
         if (UnreadNotifications.live) {
             showSite()
-            if (chat != null) runUnreadCommand(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
+            if (chat != null) page.command(org.json.JSONObject().put("id", "").put("action", "open").put("chat", chat))
             return true
         }
         if (Watch.url.isEmpty()) return false
@@ -1323,87 +1321,78 @@ class MainActivity : Activity() {
     }
 
     // WebView has no Media Session API: give one to the pages and show their player in the system
-    private fun installMediaControls() {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            addMediaDiagnostic("MediaControls: WebView is too old (no DOCUMENT_START_SCRIPT)")
-            return
-        }
-        mediaControls = MediaControls(applicationContext) { frame, action, time ->
-            if (!::site.isInitialized) return@MediaControls
-            site.evaluateJavascript(
-                "window.__majordomoMediaCommand && window.__majordomoMediaCommand(" +
-                    org.json.JSONObject.quote(frame) + "," + org.json.JSONObject.quote(action) + "," + time + ")",
-                null
-            )
-        }
-        val script = resources.openRawResource(R.raw.media_session).bufferedReader().use { it.readText() }
-        WebViewCompat.addDocumentStartJavaScript(site, script, setOf("*"))
-    }
+    /** What the page can call. Without the activity only the player and the unread chats work. */
+    class PageBridge(@Volatile var owner: MainActivity?) {
+        var controls: MediaControls? = null
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    inner class PageBridge {
+        private fun ui(action: MainActivity.() -> Unit) {
+            main.post { owner?.action() }
+        }
+
         @android.webkit.JavascriptInterface
         fun mediaSession(json: String) {
-            runOnUiThread { mediaControls?.update(json) }
+            main.post { controls?.update(json) }
         }
 
         @android.webkit.JavascriptInterface
         fun unread(json: String) {
-            runOnUiThread {
+            main.post {
                 UnreadNotifications.update(json)
-                if (UnreadNotifications.hasUnread()) requestNotifications(0)
+                if (UnreadNotifications.hasUnread()) owner?.requestNotifications(0)
             }
         }
 
         @android.webkit.JavascriptInterface
-        fun watch(): String = watchSettings().toString()
+        fun watch(): String = (owner?.watchSettings() ?: org.json.JSONObject()).toString()
 
         @android.webkit.JavascriptInterface
         fun setWatch(mode: String) {
             val value = Watch.Mode.values().firstOrNull { it.name == mode } ?: return
-            runOnUiThread { if (launcher.visibility == View.VISIBLE) chooseWatch(value) }
+            ui { if (launcher.visibility == View.VISIBLE) chooseWatch(value) }
         }
 
         @android.webkit.JavascriptInterface
         fun allowBackground() {
-            runOnUiThread { if (launcher.visibility == View.VISIBLE) askBattery() }
+            ui { if (launcher.visibility == View.VISIBLE) askBattery() }
         }
 
         @android.webkit.JavascriptInterface
         fun unreadDone(id: String, ok: Boolean) {
-            runOnUiThread { UnreadNotifications.done(id, ok) }
+            main.post { UnreadNotifications.done(id, ok) }
         }
 
         @android.webkit.JavascriptInterface
         fun openSite(url: String) {
-            runOnUiThread {
+            ui {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
-                this@MainActivity.openSite(url)
+                this.openSite(url)
             }
         }
 
         @android.webkit.JavascriptInterface
         fun openSettings() {
-            runOnUiThread { showSettings() }
+            ui { showSettings() }
         }
 
         @android.webkit.JavascriptInterface
         fun closeSettings() {
-            runOnUiThread { if (launcher.visibility == View.VISIBLE && address.isNotEmpty()) closeSettingsPage() }
+            ui { if (launcher.visibility == View.VISIBLE && address.isNotEmpty()) closeSettingsPage() }
         }
 
         @android.webkit.JavascriptInterface
         fun forgetSite(url: String) {
-            runOnUiThread { if (launcher.visibility == View.VISIBLE && url == address) { address = ""; PageCopy.delete() } }
+            ui { if (launcher.visibility == View.VISIBLE && url == address) { address = ""; PageCopy.delete() } }
         }
 
         @android.webkit.JavascriptInterface
         fun scanQr() {
-            runOnUiThread { showQrScanner() }
+            ui { showQrScanner() }
         }
 
         @android.webkit.JavascriptInterface
         fun startNativeVoiceRecording() {
-            runOnUiThread { requestNativeVoiceRecording() }
+            ui { requestNativeVoiceRecording() }
         }
 
         @android.webkit.JavascriptInterface
@@ -1413,8 +1402,8 @@ class MainActivity : Activity() {
                 "video" -> "video/mp4"
                 else -> return
             }
-            runOnUiThread {
-                if (site.visibility != View.VISIBLE) return@runOnUiThread
+            ui {
+                if (site.visibility != View.VISIBLE) return@ui
                 pendingNativeCameraMimeType = mime
                 val labelId = if (kind.equals("video", ignoreCase = true)) "tm_cam_video_btn" else "tm_cam_photo"
                 site.evaluateJavascript(
@@ -1426,7 +1415,7 @@ class MainActivity : Activity() {
 
         @android.webkit.JavascriptInterface
         fun setMediaDiagnosticsEnabled(enabled: Boolean) {
-            runOnUiThread { updateMediaDiagnosticsVisibility(enabled) }
+            ui { updateMediaDiagnosticsVisibility(enabled) }
         }
     }
 
@@ -2529,17 +2518,17 @@ class MainActivity : Activity() {
         pendingAndroidPermissions = emptyList()
         permissionRequestInProgress = false
         CookieManager.getInstance().flush()
-        if (UnreadNotifications.page == ::runUnreadCommand) {
-            if (!isChangingConfigurations) {
-                Watch.session = false
-                UnreadNotifications.pageGone()
+        if (::page.isInitialized) {
+            if (UnreadNotifications.page === page.command) {
                 Push.onState = null
-                BackgroundSessionService.update(this)
-            } else UnreadNotifications.page = null
+                // swiped away or recreated while the page plays: it goes on
+                if (page.playing && opened && !covered && !copyShown) page.keep()
+                else {
+                    page.release()
+                    if (isChangingConfigurations) UnreadNotifications.page = null else page.gone()
+                }
+            } else page.release() // another activity has a page of its own
         }
-        mediaControls?.release()
-        mediaControls = null
-        if (::site.isInitialized) site.destroy()
         if (::launcher.isInitialized) launcher.destroy()
         super.onDestroy()
     }

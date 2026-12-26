@@ -48,6 +48,12 @@ class MediaControls(private val context: Context, private val command: (frame: S
     private var coverUrl = ""
     private var cover: Bitmap? = null
 
+    /** There is a player, also a paused one. */
+    val active: Boolean get() = frame.isNotEmpty()
+    val playing: Boolean get() = active && state.optString("state") == "playing"
+    /** Something has started, stopped or gone. */
+    var onChange: (() -> Unit)? = null
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             intent.getStringExtra(EXTRA_COMMAND)?.let { send(it) }
@@ -70,7 +76,7 @@ class MediaControls(private val context: Context, private val command: (frame: S
         val id = next.optString("id")
         if (next.optString("state", "none") == "none") {
             // another frame has nothing to say about the player that is shown
-            if (id == frame) clear()
+            if (id == frame) { clear(); onChange?.invoke() }
             return
         }
         // a paused player in another frame does not replace the one that plays
@@ -81,6 +87,7 @@ class MediaControls(private val context: Context, private val command: (frame: S
         actions = (0 until (list?.length() ?: 0)).map { list!!.optString(it) }.toSet()
         loadCover(next.optString("artwork"))
         show()
+        onChange?.invoke()
     }
 
     fun clear() {
