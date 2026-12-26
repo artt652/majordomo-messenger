@@ -126,6 +126,9 @@ class MainActivity : Activity() {
     private var revealing = false
     private var sharing = false
     private var loadingFiles = false
+    private val ble by lazy { Ble(applicationContext, ::sendBle) }
+    private var bleWanted = false
+    private var bleAsked = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -137,6 +140,7 @@ class MainActivity : Activity() {
     private val cameraCaptureCode = 402
     private val notificationPermissionRequestCode = 501
     private val voiceRecordingPermissionRequestCode = 303
+    private val blePermissionRequestCode = 304
     private var pendingUnreadCount: Int? = null
     private var notificationsAsked = false
 
@@ -228,6 +232,7 @@ class MainActivity : Activity() {
                 super.onPageStarted(view, url, favicon)
                 if (!url.isNullOrBlank() && url.startsWith("http")) activeSiteUrl = url
                 UnreadNotifications.pageStarted()
+                bleScan(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1260,6 +1265,33 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    // The "Bluetooth" chat: only pages of the own server may listen
+    private fun bleScan(on: Boolean) {
+        bleWanted = on && known(site.url ?: "")
+        if (bleWanted && started) ble.start() else ble.stop()
+    }
+
+    private fun sendBle(json: org.json.JSONObject) {
+        if (!isDestroyed && bleWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppBle && window.tmAppBle($json)", null)
+    }
+
+    /** The button of the chat: ask for what is missing. */
+    private fun bleFix() {
+        if (!known(site.url ?: "")) return
+        val intent = when (ble.problem()) {
+            "permission" -> {
+                // after two refusals Android does not ask any more
+                if (bleAsked && Ble.permissions().none { shouldShowRequestPermissionRationale(it) })
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                else { bleAsked = true; requestPermissions(Ble.permissions(), blePermissionRequestCode); return }
+            }
+            "off" -> Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)
+            "location" -> Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> { if (bleWanted) ble.start(); return }
+        }
+        try { startActivity(intent) } catch (_: Exception) { }
+    }
+
     private fun takeCopy() {
         val url = site.url ?: return
         if (copyShown || covered || !known(url)) return
@@ -1458,6 +1490,19 @@ class MainActivity : Activity() {
                 this.openSite(url)
             }
         }
+
+        @android.webkit.JavascriptInterface
+        fun bleScan(on: Boolean) {
+            ui { bleScan(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun bleFix() {
+            ui { bleFix() }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun bleDecrypt(key: String, nonce: String, aad: String, data: String, tag: String): String = Ble.decrypt(key, nonce, aad, data, tag)
 
         @android.webkit.JavascriptInterface
         fun shareFiles(json: String) {
@@ -2490,6 +2535,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == blePermissionRequestCode) {
+            if (bleWanted) ble.start()
+            return
+        }
         if (requestCode == notificationPermissionRequestCode) {
             val count = pendingUnreadCount
             pendingUnreadCount = null
@@ -2573,6 +2622,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         started = false
+        if (bleWanted) ble.stop()
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
@@ -2591,6 +2641,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         UnreadNotifications.foreground = true
+        if (bleWanted) ble.start() // the settings may have been changed
         showWatch()
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
@@ -2599,6 +2650,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        bleWanted = false
+        ble.stopNow()
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)
