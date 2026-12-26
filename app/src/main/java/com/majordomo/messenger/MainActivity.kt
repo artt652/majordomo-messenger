@@ -120,6 +120,11 @@ class MainActivity : Activity() {
     private var coverNote: TextView? = null
     private var coverRetry: Button? = null
     private var covered = false
+    // background of "Messages" at the last start: the cover and the empty WebView have the same one
+    private var look: Int
+        get() = sitePrefs.getInt("look", Color.rgb(24, 26, 32))
+        set(value) { sitePrefs.edit().putInt("look", value).apply() }
+    private var revealing = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val retry = Runnable { reconnect() }
@@ -178,6 +183,7 @@ class MainActivity : Activity() {
 
         configureWebView(launcher)
         configureWebView(site)
+        site.setBackgroundColor(look)
         CookieManager.getInstance().setAcceptThirdPartyCookies(launcher, true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(site, true)
 
@@ -300,6 +306,8 @@ class MainActivity : Activity() {
             activeSiteUrl = site.url ?: ""
             if (launcherState == null || launcher.restoreState(launcherState) == null) launcher.loadUrl(START_PAGE + "#wait")
             showSite()
+            // the page is loaded anew: it has nothing to show yet
+            if (activeSiteUrl.startsWith("http")) showCover(getString(R.string.page_connecting), "", false)
             if (!savedInstanceState!!.getBoolean("showing_site", false)) showSettings()
         } else {
             val opened = openFromNotification(intent)
@@ -1100,7 +1108,7 @@ class MainActivity : Activity() {
             if (!copy && (copyWanted || failedUrl != null)) return@evaluateJavascript
             if (clearHistory) { clearHistory = false; site.clearHistory() }
             opened = true
-            hideCover()
+            reveal()
             if (copy) {
                 copyShown = true
                 failedUrl = null
@@ -1118,6 +1126,50 @@ class MainActivity : Activity() {
                 handler.removeCallbacks(copyPage)
                 handler.postDelayed(copyPage, COPY_DELAY)
             }
+        }
+    }
+
+    /**
+     * The cover stays until the page is drawn: right after the start of loading WebView may still show an empty
+     * background. Not longer than [REVEAL_LIMIT] - slow scripts must not hide a page that is already there.
+     */
+    private fun reveal() {
+        if (!covered || revealing) return
+        revealing = true
+        val id = opening
+        val until = android.os.SystemClock.uptimeMillis() + REVEAL_LIMIT
+        fun current() = !isDestroyed && covered && id == opening && failedUrl == null
+        fun finish() {
+            if (!revealing) return
+            revealing = false
+            if (current()) hideCover()
+        }
+        fun ask() {
+            site.evaluateJavascript("document.readyState") { state ->
+                if (!revealing) return@evaluateJavascript
+                if (!current()) { revealing = false; return@evaluateJavascript }
+                if (state == "\"loading\"" && android.os.SystemClock.uptimeMillis() < until) {
+                    handler.postDelayed({ ask() }, 50)
+                    return@evaluateJavascript
+                }
+                rememberLook()
+                site.postVisualStateCallback(id.toLong(), object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) = finish()
+                })
+                handler.postDelayed({ finish() }, 500) // nothing is drawn while the app is not on the screen
+            }
+        }
+        ask()
+    }
+
+    private fun rememberLook() {
+        site.evaluateJavascript("document.getElementById('tg_app')?getComputedStyle(document.documentElement).backgroundColor:''") { value ->
+            val rgb = Regex("^\"rgb\\((\\d+), (\\d+), (\\d+)\\)\"$").find(value ?: "") ?: return@evaluateJavascript
+            val (red, green, blue) = rgb.destructured
+            val color = Color.rgb(red.toInt(), green.toInt(), blue.toInt())
+            if (color == look) return@evaluateJavascript
+            look = color
+            site.setBackgroundColor(color)
         }
     }
 
@@ -1195,6 +1247,10 @@ class MainActivity : Activity() {
 
     private fun showCover(title: String, note: String, failed: Boolean) {
         val box = cover ?: return
+        val light = Color.red(look) * 0.299 + Color.green(look) * 0.587 + Color.blue(look) * 0.114 > 140
+        box.setBackgroundColor(look)
+        coverTitle?.setTextColor(if (light) Color.rgb(24, 26, 32) else Color.WHITE)
+        coverNote?.setTextColor(if (light) Color.rgb(90, 98, 110) else Color.rgb(174, 182, 194))
         coverTitle?.text = title
         coverNote?.text = note
         coverRetry?.visibility = if (failed) View.VISIBLE else View.GONE
@@ -1205,11 +1261,13 @@ class MainActivity : Activity() {
             else if (!covered) { alpha = 0f; animate().alpha(1f).setStartDelay(800).setDuration(200).start() }
         }
         covered = true
+        revealing = false
         box.visibility = site.visibility
     }
 
     private fun hideCover() {
         covered = false
+        revealing = false
         cover?.visibility = View.GONE
     }
 
@@ -2118,6 +2176,7 @@ class MainActivity : Activity() {
         const val ACTION_SETTINGS = "com.majordomo.messenger.SETTINGS"
         private const val START_PAGE = "file:///android_asset/index.html"
         private const val RETRY_DELAY = 10_000L
+        private const val REVEAL_LIMIT = 3_000L
         private const val COPY_DELAY = 3_000L
         const val MAX_UPLOAD_PHOTO_BYTES = 1_800_000L
         // Matches the current MajorDoMo media page's 50 MiB file/video limit.
@@ -2434,6 +2493,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
+        if (!covered) rememberLook() // the theme may have been changed
         super.onStop()
     }
 

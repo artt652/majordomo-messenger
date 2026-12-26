@@ -1,0 +1,8 @@
+<resources>
+    <!-- the window until the first page: the same dark as in MainActivity -->
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/window</item>
+        <item name="android:statusBarColor">@color/bars</item>
+        <item name="android:navigationBarColor">@color/bars</item>
+    </style>
+</resources>
