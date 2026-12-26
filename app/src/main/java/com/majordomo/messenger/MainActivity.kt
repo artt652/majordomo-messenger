@@ -129,6 +129,9 @@ class MainActivity : Activity() {
     private val ble by lazy { Ble(applicationContext, ::sendBle) }
     private var bleWanted = false
     private var bleAsked = false
+    private val wifi by lazy { Wifi(applicationContext, ::sendWifi) }
+    private var wifiWanted = false
+    private var wifiAsked = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -141,6 +144,7 @@ class MainActivity : Activity() {
     private val notificationPermissionRequestCode = 501
     private val voiceRecordingPermissionRequestCode = 303
     private val blePermissionRequestCode = 304
+    private val wifiPermissionRequestCode = 305
     private var pendingUnreadCount: Int? = null
     private var notificationsAsked = false
 
@@ -233,6 +237,7 @@ class MainActivity : Activity() {
                 if (!url.isNullOrBlank() && url.startsWith("http")) activeSiteUrl = url
                 UnreadNotifications.pageStarted()
                 bleScan(false)
+                wifiScan(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1317,6 +1322,31 @@ class MainActivity : Activity() {
         try { startActivity(intent) } catch (_: Exception) { }
     }
 
+    // The "WiFi" chat, the same way
+    private fun wifiScan(on: Boolean) {
+        wifiWanted = on && known(site.url ?: "")
+        if (wifiWanted && started) wifi.start() else wifi.stop()
+    }
+
+    private fun sendWifi(json: org.json.JSONObject) {
+        if (!isDestroyed && wifiWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppWifi && window.tmAppWifi($json)", null)
+    }
+
+    private fun wifiFix() {
+        if (!known(site.url ?: "")) return
+        val intent = when (Wifi.problem(this)) {
+            "permission" -> {
+                if (wifiAsked && Wifi.permissions().none { shouldShowRequestPermissionRationale(it) })
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                else { wifiAsked = true; requestPermissions(Wifi.permissions(), wifiPermissionRequestCode); return }
+            }
+            "off" -> Intent(if (Build.VERSION.SDK_INT >= 29) android.provider.Settings.Panel.ACTION_WIFI else android.provider.Settings.ACTION_WIFI_SETTINGS)
+            "location" -> Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> { if (wifiWanted) wifi.start(); return }
+        }
+        try { startActivity(intent) } catch (_: Exception) { }
+    }
+
     private fun takeCopy() {
         val url = site.url ?: return
         if (copyShown || covered || !known(url)) return
@@ -1514,6 +1544,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun wifiScan(on: Boolean) {
+            ui { wifiScan(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun wifiFix() {
+            ui { wifiFix() }
         }
 
         @android.webkit.JavascriptInterface
@@ -2576,6 +2616,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == wifiPermissionRequestCode) {
+            if (wifiWanted) wifi.start()
+            return
+        }
         if (requestCode == blePermissionRequestCode) {
             if (bleWanted) ble.start()
             return
@@ -2664,6 +2708,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         started = false
         if (bleWanted) ble.stop()
+        if (wifiWanted) wifi.stop()
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
@@ -2683,6 +2728,7 @@ class MainActivity : Activity() {
         super.onResume()
         UnreadNotifications.foreground = true
         if (bleWanted) ble.start() // the settings may have been changed
+        if (wifiWanted) wifi.start()
         showWatch()
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
@@ -2693,6 +2739,8 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         bleWanted = false
         ble.stopNow()
+        wifiWanted = false
+        wifi.stop()
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)

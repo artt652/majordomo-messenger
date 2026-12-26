@@ -124,7 +124,7 @@ class Ble(private val context: Context, private val send: (JSONObject) -> Unit) 
         }
 
         @Suppress("DEPRECATION")
-        private fun locationOn(context: Context): Boolean =
+        fun locationOn(context: Context): Boolean =
             if (Build.VERSION.SDK_INT >= 28) (context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.isLocationEnabled == true
             else Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, 0) != Settings.Secure.LOCATION_MODE_OFF
 
