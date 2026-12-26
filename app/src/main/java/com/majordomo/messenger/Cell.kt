@@ -22,6 +22,7 @@ import android.telephony.CellInfoTdscdma
 import android.telephony.CellInfoWcdma
 import android.telephony.CellSignalStrength
 import android.telephony.CellSignalStrengthNr
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,27 +72,60 @@ class Cell(private val context: Context, private val send: (JSONObject) -> Unit)
         cancel = null
     }
 
+    /** A SIM card in use: the number of its slot and the phone that speaks for it. */
+    private class Sim(val slot: Int, val id: Int, val phone: TelephonyManager)
+    private val answers = HashMap<Int, List<CellInfo>>()
+
+    // Before Android 10 the cards are not known without the permission for calls: the cells of both come together
+    private fun sims(): List<Sim> {
+        val phone = phone ?: return emptyList()
+        if (Build.VERSION.SDK_INT < 29) return emptyList()
+        return try {
+            @Suppress("DEPRECATION")
+            val slots = if (Build.VERSION.SDK_INT >= 30) phone.supportedModemCount else phone.phoneCount
+            (0 until slots).mapNotNull { slot ->
+                val id = card(context, slot)
+                if (id >= 0 && id != Int.MAX_VALUE) Sim(slot, id, phone.createForSubscriptionId(id)) else null
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
     private fun ask() {
         val phone = phone ?: return
-        if (Build.VERSION.SDK_INT < 29) { cells(try { phone.allCellInfo } catch (_: Exception) { null }); return }
-        try {
-            phone.requestCellInfoUpdate(context.mainExecutor, object : TelephonyManager.CellInfoCallback() {
-                override fun onCellInfo(list: MutableList<CellInfo>) = cells(list)
-                override fun onError(code: Int, detail: Throwable?) = cells(try { phone.allCellInfo } catch (_: Exception) { null })
-            })
-        } catch (_: Exception) { cells(null) }
+        val sims = sims()
+        val all = { try { phone.allCellInfo } catch (_: Exception) { null } ?: emptyList<CellInfo>() }
+        if (Build.VERSION.SDK_INT < 29) { answers.clear(); answers[-1] = all(); cells(sims); return }
+        // an update is asked from every card: one request tells only about one of them
+        val list = sims.ifEmpty { listOf(Sim(-1, -1, phone)) }
+        answers.keys.retainAll(list.map { it.slot }.toSet())
+        list.forEach { sim ->
+            val take = { found: List<CellInfo> -> answers[sim.slot] = found; if (answers.size == list.size) cells(sims) }
+            try {
+                sim.phone.requestCellInfoUpdate(context.mainExecutor, object : TelephonyManager.CellInfoCallback() {
+                    override fun onCellInfo(list: MutableList<CellInfo>) = take(list)
+                    // the common list has the cells of all cards, foreign ones are removed below
+                    override fun onError(code: Int, detail: Throwable?) = take(all())
+                })
+            } catch (_: Exception) { take(emptyList()) }
+        }
     }
 
-    private fun cells(list: List<CellInfo>?) {
+    private fun cells(sims: List<Sim>) {
         if (!running) return
         val now = SystemClock.elapsedRealtimeNanos()
+        val codes = sims.associate { it.slot to (it.phone.networkOperator ?: "") }
         val cells = JSONArray()
-        list?.forEach { info -> cell(info, now)?.let { cells.put(it) } }
-        send(JSONObject().put("cells", cells).put("net", net()))
+        answers.toSortedMap().forEach { (slot, list) ->
+            list.mapNotNull { cell(it, now) }.filter { sims.size < 2 || !foreign(it, slot, codes) }.forEach { cells.put(if (slot >= 0) it.put("slot", slot) else it) }
+        }
+        val json = JSONObject().put("cells", cells).put("net", net(phone!!))
+        if (sims.isNotEmpty()) json.put("sims", JSONArray(sims.map {
+            JSONObject().put("slot", it.slot).put("data", it.id == SubscriptionManager.getDefaultDataSubscriptionId()).put("net", net(it.phone))
+        }))
+        send(json)
     }
 
-    private fun net(): JSONObject {
-        val phone = phone!!
+    private fun net(phone: TelephonyManager): JSONObject {
         val json = JSONObject().put("operator", phone.networkOperatorName ?: "").put("code", phone.networkOperator ?: "").put("sim", phone.simOperatorName ?: "")
             .put("country", phone.networkCountryIso ?: "").put("roaming", phone.isNetworkRoaming).put("no_sim", phone.simState == TelephonyManager.SIM_STATE_ABSENT)
         // before Android 13 the type needs the permission for calls, it is not asked for
@@ -183,6 +217,20 @@ class Cell(private val context: Context, private val send: (JSONObject) -> Unit)
             if (context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return "permission"
             if (!Ble.locationOn(context)) return "location"
             return null
+        }
+
+        /** The number of the card in a slot, less than 0 - none; needs no permission. */
+        internal var card: (Context, Int) -> Int = { context, slot ->
+            val id = if (Build.VERSION.SDK_INT >= 34) SubscriptionManager.getSubscriptionId(slot) else -1
+            @Suppress("DEPRECATION")
+            if (id >= 0 || Build.VERSION.SDK_INT < 29) id
+            else (context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as SubscriptionManager).getSubscriptionIds(slot)?.firstOrNull() ?: -1
+        }
+
+        /** A serving cell of another card: some phones answer with the cells of both. */
+        fun foreign(cell: JSONObject, slot: Int, codes: Map<Int, String>): Boolean {
+            val code = cell.optString("mcc") + cell.optString("mnc")
+            return code.isNotEmpty() && cell.optBoolean("reg") && code != codes[slot] && codes.any { it.key != slot && it.value == code }
         }
 
         // unknown values are left out
