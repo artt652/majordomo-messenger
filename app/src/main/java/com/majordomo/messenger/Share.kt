@@ -1,10 +1,13 @@
 package com.majordomo.messenger
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.Gravity
@@ -15,10 +18,13 @@ import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 /** What other apps have shared: waits for the page, which asks for a chat and reads the files by [PATH]. */
 object Share {
@@ -28,6 +34,10 @@ object Share {
     const val PATH = "/__majordomo_shared/"
     private const val KEEP = 24L * 60 * 60 * 1000
     private const val MAX_ITEMS = 30
+
+    private val client: OkHttpClient by lazy {
+        OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    }
 
     var text = ""
         private set
@@ -89,9 +99,7 @@ object Share {
 
     /** The permission to read the files ends with the activity that got them: they are copied. */
     fun copy(context: Context, uris: List<Uri>): List<Item> {
-        val root = File(context.cacheDir, "shared")
-        root.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > KEEP }?.forEach { it.deleteRecursively() }
-        val folder = File(root, UUID.randomUUID().toString())
+        val folder = folder(context)
         return uris.mapIndexedNotNull { index, uri ->
             val name = nameOf(context, uri, index)
             val file = File(File(folder, index.toString()).apply { mkdirs() }, name)
@@ -105,12 +113,61 @@ object Share {
         }
     }
 
+    private fun folder(context: Context): File {
+        val root = File(context.cacheDir, "shared")
+        root.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > KEEP }?.forEach { it.deleteRecursively() }
+        return File(root, UUID.randomUUID().toString())
+    }
+
+    private fun safe(name: String, index: Int): String =
+        name.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.', ' ').takeLast(80).ifEmpty { "file_${index + 1}" }
+
+    /** Files of a message for other apps: [items] - url and name. null - not all of them could be loaded. */
+    fun load(context: Context, items: List<Pair<String, String>>, cookie: (String) -> String, userAgent: String): List<Uri>? {
+        val folder = folder(context)
+        return try {
+            items.mapIndexed { index, (url, name) ->
+                val file = File(File(folder, index.toString()).apply { mkdirs() }, safe(name, index))
+                val request = Request.Builder().url(url).header("Cookie", cookie(url)).header("User-Agent", userAgent).build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw java.io.IOException("HTTP ${response.code}")
+                    response.body!!.byteStream().use { input -> file.outputStream().use { input.copyTo(it) } }
+                }
+                FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+            }
+        } catch (_: Exception) {
+            folder.deleteRecursively()
+            null
+        }
+    }
+
+    fun intent(context: Context, uris: List<Uri>, text: String): Intent {
+        val types = uris.map { context.contentResolver.getType(it) ?: "application/octet-stream" }
+        val type = when {
+            types.isEmpty() -> "text/plain"
+            types.distinct().size == 1 -> types[0]
+            types.map { it.substringBefore('/') }.distinct().size == 1 -> types[0].substringBefore('/') + "/*"
+            else -> "*/*"
+        }
+        val send = Intent(if (uris.size > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).setType(type)
+        if (uris.size > 1) send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        else if (uris.isNotEmpty()) send.putExtra(Intent.EXTRA_STREAM, uris[0])
+        if (text.isNotEmpty()) send.putExtra(Intent.EXTRA_TEXT, text)
+        if (uris.isNotEmpty()) {
+            send.clipData = ClipData.newUri(context.contentResolver, null, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, null).apply {
+            if (Build.VERSION.SDK_INT >= 24) putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(ComponentName(context, ShareActivity::class.java)))
+        }
+    }
+
     private fun nameOf(context: Context, uri: Uri, index: Int): String {
         val given = try {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { if (it.moveToFirst()) it.getString(0) else null }
         } catch (_: Exception) { null }
-        val name = (given ?: "").replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim('.', ' ').takeLast(80).ifEmpty { "file_${index + 1}" }
+        val name = safe(given ?: "", index)
         if (name.substringAfterLast('.', "").length in 1..5) return name
         val type = try { context.contentResolver.getType(uri) } catch (_: Exception) { null }
         val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: return name

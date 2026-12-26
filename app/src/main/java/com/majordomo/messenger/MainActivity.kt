@@ -125,6 +125,7 @@ class MainActivity : Activity() {
         set(value) { sitePrefs.edit().putInt("look", value).apply() }
     private var revealing = false
     private var sharing = false
+    private var loadingFiles = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -1235,6 +1236,30 @@ class MainActivity : Activity() {
         }
     }
 
+    // files of a message for other apps
+    private fun shareFiles(json: String) {
+        val data = try { org.json.JSONObject(json) } catch (_: org.json.JSONException) { return }
+        val list = data.optJSONArray("items") ?: org.json.JSONArray()
+        val items = (0 until list.length()).mapNotNull { list.optJSONObject(it) }.map { it.optString("url") to it.optString("name") }
+        // the cookies are for the own server only
+        if (loadingFiles || !known(site.url ?: "") || items.any { !known(it.first) }) return
+        val text = data.optString("text")
+        if (items.isEmpty() && text.isEmpty()) return
+        if (items.isNotEmpty()) Toast.makeText(this, R.string.share_loading, Toast.LENGTH_SHORT).show()
+        loadingFiles = true
+        val userAgent = site.settings.userAgentString
+        val app = applicationContext
+        Thread {
+            val uris = Share.load(app, items, { CookieManager.getInstance().getCookie(it) ?: "" }, userAgent)
+            runOnUiThread {
+                loadingFiles = false
+                if (isDestroyed) return@runOnUiThread
+                if (uris == null) Toast.makeText(this, R.string.share_not_loaded, Toast.LENGTH_LONG).show()
+                else startActivity(Share.intent(this, uris, text))
+            }
+        }.start()
+    }
+
     private fun takeCopy() {
         val url = site.url ?: return
         if (copyShown || covered || !known(url)) return
@@ -1432,6 +1457,11 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun shareFiles(json: String) {
+            ui { shareFiles(json) }
         }
 
         @android.webkit.JavascriptInterface

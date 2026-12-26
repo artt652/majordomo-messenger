@@ -54,4 +54,6 @@
     <string name="share_label">Сообщения</string>
     <string name="share_unreadable">Не удалось прочитать файл</string>
     <string name="share_not_ready">Чтобы делиться в чаты, обновите «Сообщения» на сервере и войдите по своему ключу</string>
+    <string name="share_loading">Загружаю файлы…</string>
+    <string name="share_not_loaded">Не удалось загрузить файл с сервера</string>
 </resources>
