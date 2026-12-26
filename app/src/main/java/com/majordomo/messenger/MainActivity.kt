@@ -134,6 +134,8 @@ class MainActivity : Activity() {
     private var wifiAsked = false
     private val net by lazy { Net(applicationContext, ::sendNet) }
     private var netWanted = false
+    private val cell by lazy { Cell(applicationContext, ::sendCell) }
+    private var cellWanted = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -147,6 +149,7 @@ class MainActivity : Activity() {
     private val voiceRecordingPermissionRequestCode = 303
     private val blePermissionRequestCode = 304
     private val wifiPermissionRequestCode = 305
+    private val cellPermissionRequestCode = 306
     private var pendingUnreadCount: Int? = null
     private var notificationsAsked = false
 
@@ -241,6 +244,7 @@ class MainActivity : Activity() {
                 bleScan(false)
                 wifiScan(false)
                 netOpen(false)
+                cellOpen(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1381,6 +1385,49 @@ class MainActivity : Activity() {
         }
     }
 
+    // The "Mobile network" chat
+    private fun cellOpen(on: Boolean) {
+        cellWanted = on && known(site.url ?: "")
+        if (cellWanted && started) cell.start() else cell.stop()
+    }
+
+    private fun sendCell(json: org.json.JSONObject) {
+        if (!isDestroyed && cellWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppCell && window.tmAppCell($json)", null)
+    }
+
+    private fun cellDo(raw: String) {
+        if (!cellWanted || !known(site.url ?: "")) return
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        when (json.optString("do")) {
+            "fix" -> cellFix()
+            "locate" -> cell.locate()
+            "time" -> cell.time()
+            "tower" -> cell.tower(json)
+            "map" -> {
+                val at = "${json.optDouble("lat")},${json.optDouble("lon")}"
+                val label = Uri.encode(json.optString("label").replace(Regex("[()]"), ""))
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$at?q=$at($label)"))) } catch (_: Exception) {
+                    val web = "https://www.openstreetmap.org/?mlat=${json.optDouble("lat")}&mlon=${json.optDouble("lon")}#map=15/${at.replace(',', '/')}"
+                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { }
+                }
+            }
+        }
+    }
+
+    private fun cellFix() {
+        val intent = when (Cell.problem(this)) {
+            "permission" -> {
+                if (wifiAsked && Wifi.permissions().none { shouldShowRequestPermissionRationale(it) })
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                else { wifiAsked = true; requestPermissions(Wifi.permissions(), cellPermissionRequestCode); return }
+            }
+            "off" -> Intent(android.provider.Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+            "location" -> Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> { cell.start(); return }
+        }
+        try { startActivity(intent) } catch (_: Exception) { }
+    }
+
     private fun takeCopy() {
         val url = site.url ?: return
         if (copyShown || covered || !known(url)) return
@@ -1578,6 +1625,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun cellOpen(on: Boolean) {
+            ui { cellOpen(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun cellDo(json: String) {
+            ui { cellDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2660,6 +2717,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == cellPermissionRequestCode) {
+            if (cellWanted) cell.start()
+            return
+        }
         if (requestCode == wifiPermissionRequestCode) {
             if (wifiWanted) wifi.start()
             return
@@ -2753,6 +2814,7 @@ class MainActivity : Activity() {
         started = false
         if (bleWanted) ble.stop()
         if (wifiWanted) wifi.stop()
+        if (cellWanted) cell.stop()
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
@@ -2773,6 +2835,7 @@ class MainActivity : Activity() {
         UnreadNotifications.foreground = true
         if (bleWanted) ble.start() // the settings may have been changed
         if (wifiWanted) wifi.start()
+        if (cellWanted) cell.start()
         showWatch()
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
@@ -2787,6 +2850,8 @@ class MainActivity : Activity() {
         wifi.stop()
         netWanted = false
         net.close()
+        cellWanted = false
+        cell.stop()
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)
