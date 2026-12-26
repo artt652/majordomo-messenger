@@ -13,6 +13,9 @@
     <!-- The "Bluetooth" chat: sensors nearby. Before Android 12 the system asks for the location instead -->
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- Marking the position in MajorDoMo with the app closed; the second one is asked only if the user wants it after a restart too -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <!-- The "WiFi" chat: Android gives the networks nearby only with the location, in all versions -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -68,6 +71,7 @@
         </service>
         <receiver android:name=".UnreadActionReceiver" android:exported="false" />
         <receiver android:name=".BleStopReceiver" android:exported="false" />
+        <receiver android:name=".GeoReceiver" android:exported="false" />
         <receiver android:name=".WatchReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

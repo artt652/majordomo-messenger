@@ -136,6 +136,9 @@ class MainActivity : Activity() {
     private var netWanted = false
     private val cell by lazy { Cell(applicationContext, ::sendCell) }
     private var cellWanted = false
+    private val geo by lazy { Geo(applicationContext, ::sendGeo) }
+    private var geoWanted = false
+    private var alwaysAsked = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -150,6 +153,7 @@ class MainActivity : Activity() {
     private val blePermissionRequestCode = 304
     private val wifiPermissionRequestCode = 305
     private val cellPermissionRequestCode = 306
+    private val geoPermissionRequestCode = 307
     private var pendingUnreadCount: Int? = null
     private var notificationsAsked = false
 
@@ -245,6 +249,7 @@ class MainActivity : Activity() {
                 wifiScan(false)
                 netOpen(false)
                 cellOpen(false)
+                geoOpen(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1403,14 +1408,68 @@ class MainActivity : Activity() {
             "locate" -> cell.locate()
             "time" -> cell.time()
             "tower" -> cell.tower(json)
-            "map" -> {
-                val at = "${json.optDouble("lat")},${json.optDouble("lon")}"
-                val label = Uri.encode(json.optString("label").replace(Regex("[()]"), ""))
-                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$at?q=$at($label)"))) } catch (_: Exception) {
-                    val web = "https://www.openstreetmap.org/?mlat=${json.optDouble("lat")}&mlon=${json.optDouble("lon")}#map=15/${at.replace(',', '/')}"
-                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { }
+            "map" -> showMap(json)
+        }
+    }
+
+    // The "Location" chat and sharing a position
+    private fun geoOpen(on: Boolean) {
+        geoWanted = on && known(site.url ?: "")
+        if (geoWanted && started) geo.start() else geo.stop()
+        GeoMark.onChange = if (geoWanted) ({ sendGeo(org.json.JSONObject().put("back", GeoMark.state())) }) else null
+    }
+
+    private fun sendGeo(json: org.json.JSONObject) {
+        if (!isDestroyed && geoWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppGeo && window.tmAppGeo($json)", null)
+    }
+
+    private fun geoDo(raw: String) {
+        if (!known(site.url ?: "")) return
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        GeoMark.init(this)
+        when (json.optString("do")) {
+            "fix" -> geoFix()
+            "map" -> showMap(json)
+            "always" -> if (Build.VERSION.SDK_INT >= 29) askAlways()
+            "back" -> {
+                if (json.has("on")) {
+                    val was = GeoMark.on
+                    GeoMark.configure(json)
+                    if (GeoMark.on && !was) requestNotifications(0)
+                    BackgroundSessionService.update(this)
                 }
+                sendGeo(org.json.JSONObject().put("back", GeoMark.state()))
             }
+        }
+    }
+
+    // Android 11 and later opens its settings itself, "always" is chosen there
+    @androidx.annotation.RequiresApi(29)
+    private fun askAlways() {
+        if (alwaysAsked) {
+            try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { }
+        } else { alwaysAsked = true; requestPermissions(arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), geoPermissionRequestCode) }
+    }
+
+    private fun geoFix() {
+        val intent = when (Geo.problem(this)) {
+            "permission" -> {
+                if (wifiAsked && Wifi.permissions().none { shouldShowRequestPermissionRationale(it) })
+                    Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                else { wifiAsked = true; requestPermissions(Wifi.permissions(), geoPermissionRequestCode); return }
+            }
+            "location" -> Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+            else -> { if (geoWanted) geo.start(); return }
+        }
+        try { startActivity(intent) } catch (_: Exception) { }
+    }
+
+    private fun showMap(json: org.json.JSONObject) {
+        val at = "${json.optDouble("lat")},${json.optDouble("lon")}"
+        val label = Uri.encode(json.optString("label").replace(Regex("[()]"), ""))
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$at?q=$at($label)"))) } catch (_: Exception) {
+            val web = "https://www.openstreetmap.org/?mlat=${json.optDouble("lat")}&mlon=${json.optDouble("lon")}#map=15/${at.replace(',', '/')}"
+            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web))) } catch (_: Exception) { }
         }
     }
 
@@ -1625,6 +1684,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun geoOpen(on: Boolean) {
+            ui { geoOpen(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun geoDo(json: String) {
+            ui { geoDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2717,6 +2786,12 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == geoPermissionRequestCode) {
+            GeoMark.init(this)
+            if (geoWanted) { geo.start(); sendGeo(org.json.JSONObject().put("back", GeoMark.state())) }
+            if (GeoMark.wanted) BackgroundSessionService.update(this) // now the service may ask for the position
+            return
+        }
         if (requestCode == cellPermissionRequestCode) {
             if (cellWanted) cell.start()
             return
@@ -2815,6 +2890,7 @@ class MainActivity : Activity() {
         if (bleWanted) ble.stop()
         if (wifiWanted) wifi.stop()
         if (cellWanted) cell.stop()
+        if (geoWanted) geo.stop()
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
@@ -2836,6 +2912,10 @@ class MainActivity : Activity() {
         if (bleWanted) ble.start() // the settings may have been changed
         if (wifiWanted) wifi.start()
         if (cellWanted) cell.start()
+        GeoMark.init(this)
+        if (geoWanted) { geo.start(); sendGeo(org.json.JSONObject().put("back", GeoMark.state())) }
+        // started by a restart of the phone the service had no right to the position, with the app on the screen it has
+        if (GeoMark.wanted) BackgroundSessionService.update(this)
         showWatch()
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
@@ -2852,6 +2932,9 @@ class MainActivity : Activity() {
         net.close()
         cellWanted = false
         cell.stop()
+        geoWanted = false
+        geo.stop()
+        GeoMark.onChange = null
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)

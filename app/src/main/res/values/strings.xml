@@ -28,6 +28,8 @@
     <string name="watch_no_server">Нет связи с сервером</string>
     <string name="watch_no_access">Сервер не узнал пользователя. Откройте «Сообщения» по своему ключу</string>
     <string name="ble_recording">Записываются датчики Bluetooth: %d</string>
+    <string name="geo_marking">Отмечается место, раз в %d мин</string>
+    <string name="geo_stop">Не отмечать место</string>
     <string name="ble_stop">Остановить запись датчиков</string>
     <string name="watch_title">Уведомления после закрытия</string>
     <string name="watch_open_first">Заработают, когда вы откроете «Сообщения» в приложении</string>

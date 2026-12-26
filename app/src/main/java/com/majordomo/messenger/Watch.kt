@@ -198,6 +198,9 @@ object Watch {
     /** Settings and devices of Google notifications on the server. */
     fun push(fields: Map<String, String>?, done: (JSONObject?) -> Unit) = request(address("app_push"), fields, done)
 
+    /** A command to the server with the key of the page. */
+    fun post(fields: Map<String, String>, done: (JSONObject?) -> Unit) = request(url, fields, done)
+
     /** For receivers: the process may be stopped after them, so they wait for the answers. */
     fun whenDone(limit: Long = 9_000L, done: () -> Unit) {
         if (requests == 0 || limit <= 0) done() else main.postDelayed({ whenDone(limit - 200, done) }, 200)
