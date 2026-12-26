@@ -5,4 +5,9 @@
         <item name="android:statusBarColor">@color/bars</item>
         <item name="android:navigationBarColor">@color/bars</item>
     </style>
+    <style name="ShareTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
 </resources>

@@ -3,4 +3,5 @@
     <cache-path name="camera_capture" path="camera-capture/" />
     <cache-path name="voice_recordings" path="voice-recordings/" />
     <cache-path name="video_trim" path="video-trim/" />
+    <cache-path name="shared" path="shared/" />
 </paths>

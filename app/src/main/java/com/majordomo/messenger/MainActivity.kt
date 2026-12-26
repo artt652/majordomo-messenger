@@ -124,6 +124,8 @@ class MainActivity : Activity() {
         get() = sitePrefs.getInt("look", Color.rgb(24, 26, 32))
         set(value) { sitePrefs.edit().putInt("look", value).apply() }
     private var revealing = false
+    private var sharing = false
+    private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val retry = Runnable { reconnect() }
@@ -228,7 +230,11 @@ class MainActivity : Activity() {
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
-                if (copyWanted && request.isForMainFrame && request.method == "GET") PageCopy.response() else null
+                when {
+                    copyWanted && request.isForMainFrame && request.method == "GET" -> PageCopy.response()
+                    request.url.path?.startsWith(Share.PATH) == true && known(request.url.toString()) -> Share.response(applicationContext, request.url)
+                    else -> null
+                }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                 super.onReceivedError(view, request, error)
@@ -308,6 +314,7 @@ class MainActivity : Activity() {
             launcher.loadUrl(START_PAGE + "#wait")
             if (!openFromNotification(intent)) showSite()
             if (intent.action == ACTION_SETTINGS) showSettings()
+            share()
         } else if (site.url != null) {
             activeSiteUrl = site.url ?: ""
             if (launcherState == null || launcher.restoreState(launcherState) == null) launcher.loadUrl(START_PAGE + "#wait")
@@ -940,7 +947,15 @@ class MainActivity : Activity() {
     // a tap on a notification
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == ACTION_SETTINGS) showSettings() else openFromNotification(intent)
+        when (intent.action) {
+            ACTION_SETTINGS -> showSettings()
+            Share.ACTION -> {
+                if (known(site.url ?: "") || covered) showSite()
+                else if (address.isNotEmpty()) openSite(address)
+                share()
+            }
+            else -> openFromNotification(intent)
+        }
     }
 
     private fun openFromNotification(intent: Intent): Boolean {
@@ -1107,6 +1122,7 @@ class MainActivity : Activity() {
             if (clearHistory) { clearHistory = false; site.clearHistory() }
             opened = true
             reveal()
+            if (finished) share()
             if (copy) {
                 copyShown = true
                 failedUrl = null
@@ -1168,6 +1184,54 @@ class MainActivity : Activity() {
             if (color == look) return@evaluateJavascript
             look = color
             site.setBackgroundColor(color)
+        }
+    }
+
+    // Shared by other apps: once the page is ready, it asks for a chat
+    private fun share(tries: Int = 0) {
+        if (!Share.waiting || sharing || !opened || isDestroyed) return
+        site.evaluateJavascript("document.readyState=='loading'?'wait':(window.tmAppShare?'ready':(window.tmAppCommand?'old':'other'))") { value ->
+            if (!Share.waiting || sharing || isDestroyed) return@evaluateJavascript
+            when (value?.trim('"')) {
+                "ready" -> prepareShared()
+                "wait" -> if (tries < 60) handler.postDelayed({ share(tries + 1) }, 250)
+                "other" -> if (!shareReopened && address.isNotEmpty()) { shareReopened = true; openSite(address) } else shareFailed()
+                else -> shareFailed()
+            }
+        }
+    }
+
+    private fun shareFailed() {
+        Share.waiting = false
+        shareReopened = false
+        Toast.makeText(this, R.string.share_not_ready, Toast.LENGTH_LONG).show()
+    }
+
+    private fun prepareShared() {
+        sharing = true
+        shareReopened = false
+        val items = Share.items
+        val prepared = ArrayList<Share.Item>()
+        fun give() {
+            sharing = false
+            if (isDestroyed) return
+            if (Share.items !== items) { share(); return } // shared again meanwhile
+            Share.waiting = false
+            if (prepared.isEmpty() && Share.text.isEmpty()) return
+            site.evaluateJavascript("window.tmAppShare(${Share.message(this, prepared)})") { if (it != "true") shareFailed() }
+        }
+        resolveUploadLimitBytes(site) { limit ->
+            fun next(index: Int) {
+                val item = items.getOrNull(index) ?: run { give(); return }
+                val keep = item.name.endsWith(".gif", true) || (limit == null && isVideoUri(item.uri))
+                if (keep) { prepared.add(item); next(index + 1); return }
+                prepareMediaForUpload(item.uri, limit) { uri ->
+                    if (uri == item.uri) prepared.add(item)
+                    else if (uri != null) prepared.add(Share.Item(uri, item.name.substringBeforeLast('.') + "." + (uri.lastPathSegment ?: "").substringAfterLast('.', "bin")))
+                    next(index + 1)
+                }
+            }
+            next(0)
         }
     }
 
