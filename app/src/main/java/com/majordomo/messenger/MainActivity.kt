@@ -138,6 +138,9 @@ class MainActivity : Activity() {
     private var cellWanted = false
     private val geo by lazy { Geo(applicationContext, ::sendGeo) }
     private var geoWanted = false
+    private val device by lazy { Device(applicationContext, ::sendDevice) }
+    private var deviceWanted = false
+    private var stepsAsked = false
     private var alwaysAsked = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
@@ -154,6 +157,7 @@ class MainActivity : Activity() {
     private val wifiPermissionRequestCode = 305
     private val cellPermissionRequestCode = 306
     private val geoPermissionRequestCode = 307
+    private val stepsPermissionRequestCode = 308
     private var pendingUnreadCount: Int? = null
     private var notificationsAsked = false
 
@@ -250,6 +254,7 @@ class MainActivity : Activity() {
                 netOpen(false)
                 cellOpen(false)
                 geoOpen(false)
+                deviceOpen(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1412,6 +1417,30 @@ class MainActivity : Activity() {
         }
     }
 
+    // The "This device" chat
+    private fun deviceOpen(on: Boolean) {
+        deviceWanted = on && known(site.url ?: "")
+        if (deviceWanted && started) device.start() else device.stop()
+    }
+
+    private fun sendDevice(json: org.json.JSONObject) {
+        if (!isDestroyed && deviceWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppDevice && window.tmAppDevice($json)", null)
+    }
+
+    private fun deviceDo(raw: String) {
+        if (!deviceWanted || !started || !known(site.url ?: "")) return
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        when (json.optString("do")) {
+            "sensors" -> device.sense(json.optBoolean("on"))
+            "steps" -> if (Build.VERSION.SDK_INT >= 29) {
+                val name = Manifest.permission.ACTIVITY_RECOGNITION
+                if (stepsAsked && !shouldShowRequestPermissionRationale(name))
+                    try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) } catch (_: Exception) { }
+                else { stepsAsked = true; requestPermissions(arrayOf(name), stepsPermissionRequestCode) }
+            }
+        }
+    }
+
     // The "Location" chat and sharing a position
     private fun geoOpen(on: Boolean) {
         geoWanted = on && known(site.url ?: "")
@@ -1684,6 +1713,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun deviceOpen(on: Boolean) {
+            ui { deviceOpen(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun deviceDo(json: String) {
+            ui { deviceDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2786,6 +2825,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == stepsPermissionRequestCode) {
+            if (deviceWanted) device.again()
+            return
+        }
         if (requestCode == geoPermissionRequestCode) {
             GeoMark.init(this)
             if (geoWanted) { geo.start(); sendGeo(org.json.JSONObject().put("back", GeoMark.state())) }
@@ -2891,6 +2934,7 @@ class MainActivity : Activity() {
         if (wifiWanted) wifi.stop()
         if (cellWanted) cell.stop()
         if (geoWanted) geo.stop()
+        if (deviceWanted) device.stop()
         handler.removeCallbacks(retry)
         handler.removeCallbacks(copyPage)
         takeCopy() // with the latest messages
@@ -2913,6 +2957,7 @@ class MainActivity : Activity() {
         if (wifiWanted) wifi.start()
         if (cellWanted) cell.start()
         GeoMark.init(this)
+        if (deviceWanted) device.start()
         if (geoWanted) { geo.start(); sendGeo(org.json.JSONObject().put("back", GeoMark.state())) }
         // started by a restart of the phone the service had no right to the position, with the app on the screen it has
         if (GeoMark.wanted) BackgroundSessionService.update(this)
@@ -2934,6 +2979,8 @@ class MainActivity : Activity() {
         cell.stop()
         geoWanted = false
         geo.stop()
+        deviceWanted = false
+        device.stop()
         GeoMark.onChange = null
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
