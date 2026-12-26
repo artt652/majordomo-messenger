@@ -132,6 +132,8 @@ class MainActivity : Activity() {
     private val wifi by lazy { Wifi(applicationContext, ::sendWifi) }
     private var wifiWanted = false
     private var wifiAsked = false
+    private val net by lazy { Net(applicationContext, ::sendNet) }
+    private var netWanted = false
     private var shareReopened = false
     private var opened = false // there is a page worth returning to
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -238,6 +240,7 @@ class MainActivity : Activity() {
                 UnreadNotifications.pageStarted()
                 bleScan(false)
                 wifiScan(false)
+                netOpen(false)
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
@@ -1347,6 +1350,37 @@ class MainActivity : Activity() {
         try { startActivity(intent) } catch (_: Exception) { }
     }
 
+    // The "Network" chat: only pages of the own server may use the tools, and only while the chat is open
+    private fun netOpen(on: Boolean) {
+        val was = netWanted
+        netWanted = on && known(site.url ?: "")
+        if (netWanted) net.info() else if (was) net.close()
+    }
+
+    private fun sendNet(json: org.json.JSONObject) {
+        if (!isDestroyed && netWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppNet && window.tmAppNet($json)", null)
+    }
+
+    private fun netDo(raw: String) {
+        if (!netWanted || !known(site.url ?: "")) return
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        when (json.optString("do")) {
+            "info" -> net.info()
+            "external" -> net.external()
+            "scan" -> net.scan()
+            "wake" -> net.wake(json.optString("mac"))
+            "makers" -> json.optJSONArray("macs")?.let { net.makers(it) }
+            "tool" -> net.tool(json)
+            "stop" -> net.stop(json.optString("tool"))
+            "open" -> { // in the browser, the page stays
+                val uri = Uri.parse(json.optString("url"))
+                if (uri.scheme == "http" || uri.scheme == "https") try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: Exception) {
+                    Toast.makeText(this, R.string.page_link_failed, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     private fun takeCopy() {
         val url = site.url ?: return
         if (copyShown || covered || !known(url)) return
@@ -1544,6 +1578,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun netOpen(on: Boolean) {
+            ui { netOpen(on) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun netDo(json: String) {
+            ui { netDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2741,6 +2785,8 @@ class MainActivity : Activity() {
         ble.stopNow()
         wifiWanted = false
         wifi.stop()
+        netWanted = false
+        net.close()
         handler.removeCallbacksAndMessages(null)
         chooser?.onReceiveValue(null)
         clearPendingCapture(deleteFile = true)
