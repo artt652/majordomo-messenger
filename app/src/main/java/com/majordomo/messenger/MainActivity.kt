@@ -1275,6 +1275,31 @@ class MainActivity : Activity() {
         if (!isDestroyed && bleWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppBle && window.tmAppBle($json)", null)
     }
 
+    // Recording in the background: the page chooses the sensors and takes what was recorded
+    private fun bleBackground(json: String) {
+        if (!known(site.url ?: "")) return
+        BleLog.init(this)
+        if (json.isNotEmpty()) {
+            val was = BleLog.on
+            try { BleLog.configure(org.json.JSONObject(json)) } catch (_: org.json.JSONException) { return }
+            if (BleLog.on && !was) requestNotifications(0)
+            BackgroundSessionService.update(this)
+        }
+        sendBle(org.json.JSONObject().put("background", BleLog.on))
+    }
+
+    private fun bleLog(offset: Long) {
+        if (!known(site.url ?: "")) return
+        BleLog.init(this)
+        sendBle(org.json.JSONObject().put("log", BleLog.part(offset)))
+    }
+
+    private fun bleLogDone(offset: Long) {
+        if (!known(site.url ?: "")) return
+        BleLog.init(this)
+        BleLog.done(offset)
+    }
+
     /** The button of the chat: ask for what is missing. */
     private fun bleFix() {
         if (!known(site.url ?: "")) return
@@ -1499,6 +1524,22 @@ class MainActivity : Activity() {
         @android.webkit.JavascriptInterface
         fun bleFix() {
             ui { bleFix() }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun bleBackground(json: String) {
+            ui { bleBackground(json) }
+        }
+
+        // offsets are less than 8 MB: a number of JavaScript fits
+        @android.webkit.JavascriptInterface
+        fun bleLog(offset: Int) {
+            ui { bleLog(offset.toLong()) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun bleLogDone(offset: Int) {
+            ui { bleLogDone(offset.toLong()) }
         }
 
         @android.webkit.JavascriptInterface

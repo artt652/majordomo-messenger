@@ -2,6 +2,7 @@ package com.majordomo.messenger
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
@@ -49,6 +50,7 @@ class Ble(private val context: Context, private val send: (JSONObject) -> Unit) 
             main.post {
                 if (code == SCAN_FAILED_ALREADY_STARTED) return@post
                 scanning = false
+                BleLog.paused = false
                 state("error")
             }
         }
@@ -63,12 +65,11 @@ class Ble(private val context: Context, private val send: (JSONObject) -> Unit) 
         if (scanning && SystemClock.elapsedRealtime() - since > RENEW) stopNow()
         if (!scanning) {
             val adapter = adapter()
-            val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            if (Build.VERSION.SDK_INT >= 26 && adapter?.isLeExtendedAdvertisingSupported == true) settings.setLegacy(false)
             try {
-                adapter!!.bluetoothLeScanner.startScan(null, settings.build(), callback)
+                adapter!!.bluetoothLeScanner.startScan(null, settings(adapter, ScanSettings.SCAN_MODE_LOW_LATENCY), callback)
             } catch (_: Exception) { state("error"); return }
             scanning = true
+            BleLog.paused = true
             since = SystemClock.elapsedRealtime()
             packets.clear()
             main.postDelayed(flush, FLUSH)
@@ -88,26 +89,14 @@ class Ble(private val context: Context, private val send: (JSONObject) -> Unit) 
         if (!scanning) return
         scanning = false
         try { adapter()?.bluetoothLeScanner?.stopScan(callback) } catch (_: Exception) { }
+        BleLog.paused = false
     }
 
     private fun state(name: String) = send(JSONObject().put("state", name))
 
     private fun adapter() = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
-    /** What prevents listening; null - nothing. */
-    fun problem(): String? {
-        if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return "unsupported"
-        val adapter = adapter() ?: return "unsupported"
-        if (permissions().any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) return "permission"
-        if (!adapter.isEnabled) return "off"
-        if (Build.VERSION.SDK_INT < 31 && !locationOn()) return "location"
-        return null
-    }
-
-    @Suppress("DEPRECATION")
-    private fun locationOn(): Boolean =
-        if (Build.VERSION.SDK_INT >= 28) (context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.isLocationEnabled == true
-        else Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, 0) != Settings.Secure.LOCATION_MODE_OFF
+    fun problem(): String? = problem(context)
 
     private fun add(result: ScanResult) {
         val packet = packet(result) ?: return
@@ -122,7 +111,28 @@ class Ble(private val context: Context, private val send: (JSONObject) -> Unit) 
         private const val FLUSH = 700L
         private const val GRACE = 5_000L
         private const val RENEW = 480_000L
-        private const val BASE_UUID = "-0000-1000-8000-00805f9b34fb"
+        const val BASE_UUID = "-0000-1000-8000-00805f9b34fb"
+
+        /** What prevents listening; null - nothing. */
+        fun problem(context: Context): String? {
+            if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)) return "unsupported"
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return "unsupported"
+            if (permissions().any { context.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }) return "permission"
+            if (!adapter.isEnabled) return "off"
+            if (Build.VERSION.SDK_INT < 31 && !locationOn(context)) return "location"
+            return null
+        }
+
+        @Suppress("DEPRECATION")
+        private fun locationOn(context: Context): Boolean =
+            if (Build.VERSION.SDK_INT >= 28) (context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager)?.isLocationEnabled == true
+            else Settings.Secure.getInt(context.contentResolver, Settings.Secure.LOCATION_MODE, 0) != Settings.Secure.LOCATION_MODE_OFF
+
+        fun settings(adapter: BluetoothAdapter?, mode: Int): ScanSettings {
+            val settings = ScanSettings.Builder().setScanMode(mode)
+            if (Build.VERSION.SDK_INT >= 26 && adapter?.isLeExtendedAdvertisingSupported == true) settings.setLegacy(false)
+            return settings.build()
+        }
 
         fun permissions(): Array<String> =
             if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)

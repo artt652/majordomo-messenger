@@ -60,6 +60,7 @@
             </intent-filter>
         </service>
         <receiver android:name=".UnreadActionReceiver" android:exported="false" />
+        <receiver android:name=".BleStopReceiver" android:exported="false" />
         <receiver android:name=".WatchReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -70,10 +71,10 @@
             android:name=".BackgroundSessionService"
             android:exported="false"
             android:stopWithTask="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep the user-opened Majordomo WebView session active while the app is in the background and, if the user turns it on, watch the user's own server for new messages after the app is closed." />
+                android:value="Keep the user-opened Majordomo WebView session active while the app is in the background and, if the user turns it on, watch the user's own server for new messages and record the Bluetooth sensors chosen by the user after the app is closed." />
         </service>
     </application>
 </manifest>
