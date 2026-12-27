@@ -114,7 +114,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             }
         } catch (_: Exception) { }
         val here = try { lan() } catch (_: Exception) { null }
-        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL))
+        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL).put("smart", 1))
     }
 
     /** The addresses by which the internet sees the phone: outside services are asked. */
@@ -288,6 +288,103 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         }
     }
 
+    /**
+     * What the found devices are: {ips, ports, http: [[port, path, pattern]], udp: [[port, hex]], svc: [types of mDNS]}. What to ask and what
+     * the answers mean is known to the page, so a new kind of device needs no new app. The answers: {device: {ip, ports, http, udp}} for
+     * every address and {device: {ip, svc: [[type, name, [texts]]]}}. [pattern] in an answer - other paths of this port are not needed.
+     */
+    fun smart(json: JSONObject) = run("smart") { job ->
+        val lan = lan() ?: throw IllegalStateException("no_lan")
+        val list = { a: JSONArray? -> (0 until (a?.length() ?: 0)).mapNotNull { a!!.optJSONArray(it) } }
+        val ips = json.optJSONArray("ips").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } }.filter { IP4.matches(it) && inside(lan, it) }.distinct().take(1022)
+        val ports = json.optJSONArray("ports").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optInt(it) } }.filter { it in 1..65535 }.distinct().take(200)
+        val http = list(json.optJSONArray("http")).take(60)
+        val udp = list(json.optJSONArray("udp")).take(20)
+        val types = json.optJSONArray("svc").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } }.filter { it.matches(Regex("[A-Za-z0-9_.-]{3,80}")) }.take(60)
+        val found = { ip: String, about: JSONObject -> if (!job.stopped) answer(JSONObject().put("device", about.put("ip", ip))) }
+        val told = pool.submit { try { services(lan, job, types, ips.toSet(), found) } catch (_: Exception) { } }
+        val workers = Executors.newFixedThreadPool(10) { Thread(it, "smart").apply { isDaemon = true } }
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        ips.forEach { ip -> workers.execute {
+            if (job.stopped) return@execute
+            try { found(ip, look(lan, job, InetAddress.getByName(ip), ports, http, udp)) } catch (_: Exception) { }
+            if (!job.stopped) answer(JSONObject().put("looked", done.incrementAndGet()).put("total", ips.size))
+        } }
+        workers.shutdown()
+        while (!workers.awaitTermination(200, TimeUnit.MILLISECONDS)) if (job.stopped) { workers.shutdownNow(); return@run }
+        try { told.get(6, TimeUnit.SECONDS) } catch (_: Exception) { }
+        if (!still(lan)) throw IllegalStateException("changed")
+    }
+
+    private fun look(lan: Lan, job: Job, address: InetAddress, ports: List<Int>, http: List<JSONArray>, udp: List<JSONArray>): JSONObject {
+        val open = java.util.Collections.synchronizedSet(java.util.TreeSet<Int>())
+        // small devices take only a few connections at once
+        val few = Executors.newFixedThreadPool(5) { Thread(it, "look").apply { isDaemon = true } }
+        ports.forEach { port -> few.execute { if (!job.stopped && connect(lan.network, address, port, 600) == true) open.add(port) } }
+        few.shutdown()
+        while (!few.awaitTermination(200, TimeUnit.MILLISECONDS)) if (job.stopped) { few.shutdownNow(); break }
+        val answers = JSONArray()
+        val known = HashSet<Int>()
+        for (ask in http) {
+            val port = ask.optInt(0)
+            if (job.stopped || port !in open || port in known) continue
+            val got = try { page(URL("http", text(address), port, ask.optString(1)), lan.network) } catch (_: Exception) { null } ?: continue
+            answers.put(got.put("port", port).put("path", ask.optString(1)))
+            val pattern = ask.optString(2)
+            if (pattern.isNotEmpty() && try { Regex(pattern).containsMatchIn(got.optString("body")) } catch (_: Exception) { false }) known.add(port)
+        }
+        val said = JSONObject()
+        for (ask in udp) {
+            if (job.stopped) break
+            try { datagram(lan, address, ask.optInt(0), ask.optString(1))?.let { said.put(ask.optInt(0).toString(), it) } } catch (_: Exception) { }
+        }
+        return JSONObject().put("ports", JSONArray(synchronized(open) { open.toList() })).put("http", answers).put("udp", said)
+    }
+
+    private fun datagram(lan: Lan, address: InetAddress, port: Int, hex: String): String? {
+        val ask = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        DatagramSocket().use { socket ->
+            lan.network?.bindSocket(socket)
+            socket.soTimeout = 400
+            repeat(2) {
+                socket.send(DatagramPacket(ask, ask.size, address, port))
+                val packet = DatagramPacket(ByteArray(1024), 1024)
+                try { socket.receive(packet) } catch (_: SocketTimeoutException) { return@repeat }
+                if (packet.address == address) return packet.data.take(packet.length).joinToString("") { "%02x".format(it) }
+            }
+        }
+        return null
+    }
+
+    /** Everybody in the network is asked at once which services they have; the answers come right to the socket that has asked. */
+    private fun services(lan: Lan, job: Job, types: List<String>, ips: Set<String>, found: (String, JSONObject) -> Unit) {
+        val group = InetAddress.getByName("224.0.0.251")
+        val got = HashMap<String, LinkedHashMap<String, JSONArray>>()
+        DatagramSocket().use { socket ->
+            lan.network?.bindSocket(socket)
+            socket.soTimeout = 300
+            val asks = types.chunked(8).map { part -> Dns.question(part.map { "$it.local" }, "PTR") }
+            for (turn in 0 until 2) {
+                asks.forEach { socket.send(DatagramPacket(it, it.size, group, 5353)) }
+                val end = System.nanoTime() + 2_000_000_000L
+                while (System.nanoTime() < end && !job.stopped) {
+                    val packet = DatagramPacket(ByteArray(9000), 9000)
+                    try { socket.receive(packet) } catch (_: SocketTimeoutException) { continue }
+                    val from = packet.address.hostAddress ?: continue
+                    if (from !in ips) continue
+                    val records = try { Dns.parse(packet.data.copyOf(packet.length), true) } catch (_: Exception) { continue }
+                    records.filter { it.type == "PTR" }.forEach { ptr ->
+                        val type = types.firstOrNull { ptr.name.equals("$it.local", true) } ?: return@forEach
+                        val texts = records.firstOrNull { it.type == "TXT" && it.name.equals(ptr.value, true) }?.texts ?: emptyList()
+                        val all = got.getOrPut(from) { LinkedHashMap() }
+                        if (all.size < 40 && (ptr.value !in all || texts.isNotEmpty())) all[ptr.value] = JSONArray().put(type).put(ptr.value.removeSuffix(".$type.local")).put(JSONArray(texts.take(40)))
+                    }
+                }
+            }
+        }
+        got.forEach { (ip, all) -> found(ip, JSONObject().put("svc", JSONArray(all.values))) }
+    }
+
     fun vendor(mac: String): String = vendors[mac.replace(":", "").take(6).uppercase()] ?: ""
 
     /** Makers for a list of addresses: {mac: name}. */
@@ -458,6 +555,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
     }
 
     companion object {
+        private val IP4 = Regex("\\d{1,3}(\\.\\d{1,3}){3}")
         val MAC = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
         private val LITERAL = Regex("[0-9.]+|.*:.*")
         private val PING = Regex("icmp_seq=(\\d+).*time[=<]([\\d.]+)")
@@ -474,6 +572,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
 
         private fun pingOf(address: InetAddress) = if (address is Inet6Address) pingPath + "6" else pingPath
         private fun ms(start: Long) = ((System.nanoTime() - start) / 1_000_000).toInt()
+        private fun inside(lan: Lan, ip: String) = try { number(InetAddress.getByName(ip)) and mask(lan.prefix) == number(lan.ip) and mask(lan.prefix) } catch (_: Exception) { false }
         fun number(ip: InetAddress): Long = ip.address.fold(0L) { sum, b -> sum shl 8 or (b.toLong() and 255) }
         fun mask(prefix: Int): Long = (0xFFFFFFFFL shl (32 - prefix)) and 0xFFFFFFFFL
         fun address(n: Long): InetAddress = InetAddress.getByAddress(byteArrayOf((n shr 24).toByte(), (n shr 16).toByte(), (n shr 8).toByte(), n.toByte()))
@@ -540,6 +639,24 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             } finally { c.disconnect() }
         }
 
+        /** The beginning of a page, also of an error: {code, server, body}. */
+        private fun page(url: URL, network: Network?): JSONObject {
+            val c = (network?.openConnection(url) ?: url.openConnection()) as HttpURLConnection
+            c.connectTimeout = 1500; c.readTimeout = 2500; c.instanceFollowRedirects = false
+            c.setRequestProperty("Accept-Encoding", "identity"); c.setRequestProperty("Connection", "close")
+            try {
+                val code = c.responseCode
+                val out = ByteArrayOutputStream()
+                try {
+                    (if (code >= 400) c.errorStream else c.inputStream)?.use { input ->
+                        val buffer = ByteArray(4096)
+                        while (out.size() < 8192) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n) }
+                    }
+                } catch (_: java.io.IOException) { } // what has come is enough
+                return JSONObject().put("code", code).put("server", c.getHeaderField("Server") ?: "").put("body", out.toString("UTF-8").take(8192))
+            } finally { c.disconnect() }
+        }
+
         private fun cn(name: String) = Regex("(?:^|,)CN=((?:\\\\.|[^,])+)").find(name)?.groupValues?.get(1)?.replace("\\", "") ?: name
 
         /** A code the page has words for, or the text of the system. */
@@ -562,8 +679,20 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
 
 /** A query to a chosen server: Android itself asks only the servers of the network. */
 object Dns {
-    class Record(val name: String, val type: String, val ttl: Long, val value: String)
+    class Record(val name: String, val type: String, val ttl: Long, val value: String, val texts: List<String> = emptyList())
     private val types = mapOf("A" to 1, "NS" to 2, "CNAME" to 5, "SOA" to 6, "PTR" to 12, "MX" to 15, "TXT" to 16, "AAAA" to 28, "SRV" to 33)
+
+    /** One packet with several questions of mDNS. */
+    fun question(names: List<String>, type: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun short(n: Int) { out.write(n shr 8); out.write(n and 255) }
+        short(0); short(0); short(names.size); short(0); short(0); short(0)
+        names.forEach { name ->
+            name.split('.').forEach { label -> out.write(label.length); out.write(label.toByteArray()) }
+            out.write(0); short(types.getValue(type)); short(1)
+        }
+        return out.toByteArray()
+    }
 
     fun query(server: InetAddress, port: Int, name: String, type: String, timeout: Int, bind: (DatagramSocket) -> Unit = { }): List<Record> {
         val number = types[type] ?: throw IllegalArgumentException("type")
@@ -594,7 +723,8 @@ object Dns {
         }
     }
 
-    fun parse(data: ByteArray): List<Record> {
+    /** [all] - also what a server adds to the answers. */
+    fun parse(data: ByteArray, all: Boolean = false): List<Record> {
         fun u8(at: Int) = data[at].toInt() and 255
         fun u16(at: Int) = u8(at) shl 8 or u8(at + 1)
         fun name(from: Int): Pair<String, Int> {
@@ -620,7 +750,7 @@ object Dns {
         var at = 12
         repeat(u16(4)) { at = name(at).second + 4 }
         val list = ArrayList<Record>()
-        repeat(u16(6)) {
+        repeat(u16(6) + if (all) u16(8) + u16(10) else 0) {
             val (owner, start) = name(at)
             val type = u16(start)
             val ttl = (u16(start + 4).toLong() shl 16) or u16(start + 6).toLong()
@@ -636,7 +766,9 @@ object Dns {
                 else -> ""
             }
             val title = types.entries.firstOrNull { it.value == type }?.key
-            if (title != null) list.add(Record(owner, title, ttl, value))
+            val texts = ArrayList<String>()
+            if (type == 16) { var p = body; while (p < body + length) { val n = u8(p); if (n > 0) texts.add(String(data, p + 1, n)); p += n + 1 } }
+            if (title != null) list.add(Record(owner, title, ttl, value, texts))
             at = body + length
         }
         return list

@@ -1374,7 +1374,9 @@ class MainActivity : Activity() {
     }
 
     private fun sendNet(json: org.json.JSONObject) {
-        if (!isDestroyed && netWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppNet && window.tmAppNet($json)", null)
+        // pages of devices may have both signs that end a line in a script
+        val text = json.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        if (!isDestroyed && netWanted && known(site.url ?: "")) site.evaluateJavascript("window.tmAppNet && window.tmAppNet($text)", null)
     }
 
     private fun netDo(raw: String) {
@@ -1384,6 +1386,7 @@ class MainActivity : Activity() {
             "info" -> net.info()
             "external" -> net.external()
             "scan" -> net.scan()
+            "smart" -> net.smart(json)
             "wake" -> net.wake(json.optString("mac"))
             "makers" -> json.optJSONArray("macs")?.let { net.makers(it) }
             "tool" -> net.tool(json)
