@@ -78,7 +78,7 @@ class Wifi(private val context: Context, private val send: (JSONObject) -> Unit)
     }
 
     private fun results() {
-        val list = try { manager?.scanResults } catch (_: SecurityException) { null } ?: return
+        val list = try { manager?.scanResults } catch (_: Exception) { null } ?: return
         val now = SystemClock.elapsedRealtime()
         val networks = JSONArray()
         list.forEach { networks.put(network(it, now)) }
@@ -87,7 +87,7 @@ class Wifi(private val context: Context, private val send: (JSONObject) -> Unit)
 
     /** The connected network or null. */
     private fun me(): Any {
-        val info = try { manager?.connectionInfo } catch (_: SecurityException) { null }
+        val info = try { manager?.connectionInfo } catch (_: Exception) { null }
         val bssid = info?.bssid
         if (info == null || info.networkId == -1 || bssid == null || bssid == "02:00:00:00:00:00") return JSONObject.NULL
         return JSONObject().put("bssid", bssid).put("ssid", info.ssid?.removeSurrounding("\"") ?: "").put("level", info.rssi)

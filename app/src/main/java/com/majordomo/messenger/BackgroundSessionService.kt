@@ -88,9 +88,13 @@ class BackgroundSessionService : Service() {
             val base = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             try {
                 startForeground(NOTIFICATION_ID, notification(), if (location) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else base)
-            } catch (_: SecurityException) {
-                // started from the background without the permission "always"
-                startForeground(NOTIFICATION_ID, notification(), base)
+            } catch (_: Exception) {
+                // started from the background without the permission "always", or the permission has just been taken away
+                try { startForeground(NOTIFICATION_ID, notification(), base) } catch (_: Exception) {
+                    // Android 12 and later may not let a restarted process show the notification: the next opening of the app starts it
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
             }
         } else startForeground(NOTIFICATION_ID, notification())
         if (Watch.session) acquireWakeLock() else releaseWakeLock()

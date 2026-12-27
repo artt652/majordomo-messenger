@@ -244,7 +244,7 @@ object Report {
                 val where = addresses(pinned.associate { it.getString("id") to it.optString("ip") }, macs)
                 net.present(lan, where.values.flatten().toSet()) { here -> if (check == checks) {
                     checks = 0
-                    deliver(pinned.map { p ->
+                    if (here != null) deliver(pinned.map { p ->
                         val at = where[p.getString("id")]?.firstOrNull { it in here }
                         if (at != null) p.put("ip", at)
                         row("net/${p.getString("id")}/connected", if (at != null) 1 else 0)

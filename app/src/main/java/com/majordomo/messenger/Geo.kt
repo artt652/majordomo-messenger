@@ -72,8 +72,10 @@ class Geo(private val context: Context, private val send: (JSONObject) -> Unit) 
     fun stop() {
         if (!running) return
         running = false
-        manager?.removeUpdates(listener)
-        if (Build.VERSION.SDK_INT >= 24) manager?.unregisterGnssStatusCallback(satellites as GnssStatus.Callback)
+        try {
+            manager?.removeUpdates(listener)
+            if (Build.VERSION.SDK_INT >= 24) manager?.unregisterGnssStatusCallback(satellites as GnssStatus.Callback)
+        } catch (_: Exception) { }
     }
 
     companion object {

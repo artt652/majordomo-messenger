@@ -117,18 +117,23 @@ object Watch {
             override fun onAvailable(network: Network) = changed()
             override fun onLost(network: Network) = changed()
             private fun changed() {
-                main.post {
-                    if (!running) return@post
+                // the active network is not always new at this very moment
+                main.postDelayed({
+                    if (!running) return@postDelayed
                     val was = Triple(network, metered, active)
                     readNetwork(manager)
-                    if (was == Triple(network, metered, active) && socketOpen) return@post
+                    if (was == Triple(network, metered, active) && socketOpen) return@postDelayed
                     closeSocket()
                     socketTried = 0
                     check()
-                }
+                }, 300)
             }
         }.also {
-            manager.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), it)
+            // the default network changes with a VPN too
+            try {
+                if (Build.VERSION.SDK_INT >= 24) manager.registerDefaultNetworkCallback(it)
+                else manager.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(), it)
+            } catch (_: Exception) { }
         }
         check()
     }
@@ -150,9 +155,11 @@ object Watch {
     private fun readNetwork(manager: ConnectivityManager) {
         // a local network without the internet is enough: the server may be there
         @Suppress("DEPRECATION")
-        network = manager.activeNetworkInfo?.isConnected == true || manager.allNetworks.isNotEmpty()
-        metered = manager.isActiveNetworkMetered
-        active = manager.activeNetwork
+        try { // Android 11 sometimes answers with a SecurityException
+            network = manager.activeNetworkInfo?.isConnected == true || manager.allNetworks.isNotEmpty()
+            metered = manager.isActiveNetworkMetered
+            active = manager.activeNetwork
+        } catch (_: Exception) { }
     }
 
     /** Ask the server now. */

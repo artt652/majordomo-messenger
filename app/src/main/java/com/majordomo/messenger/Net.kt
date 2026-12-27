@@ -90,8 +90,8 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
     }
 
     fun info() = pool.execute {
-        val known = networks().associateBy { it.second.interfaceName }
-        val active = manager().activeNetwork
+        val known = try { networks() } catch (_: Exception) { emptyList() }.associateBy { it.second.interfaceName }
+        val active = try { manager().activeNetwork } catch (_: Exception) { null }
         val list = JSONArray()
         try {
             NetworkInterface.getNetworkInterfaces()?.toList()?.filter { it.isUp && !it.isLoopback }?.forEach { face ->
@@ -113,7 +113,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
                 list.put(item)
             }
         } catch (_: Exception) { }
-        val here = lan()
+        val here = try { lan() } catch (_: Exception) { null }
         answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL))
     }
 
@@ -131,7 +131,8 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
 
     // ---- the local network
 
-    class Lan(val network: Network, val ip: Inet4Address, val prefix: Int, val gateway: String, val face: String, val dns: List<InetAddress>) {
+    /** [network] is null when a VPN does not let sockets past it: then they go where the system sends them. */
+    class Lan(val network: Network?, val ip: Inet4Address, val prefix: Int, val gateway: String, val face: String, val dns: List<InetAddress>) {
         /** Not more than 1022 addresses: of a larger network only the part near the phone. */
         val bits = maxOf(prefix, 22)
         val first = number(ip) and mask(bits)
@@ -139,34 +140,54 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         fun hosts(): List<String> = (1 until count - 1).map { address(first + it).hostAddress!! }
         val broadcast get() = address((first + count - 1))
         fun json(): JSONObject = JSONObject().put("ip", ip.hostAddress).put("prefix", prefix).put("net", address(number(ip) and mask(prefix)).hostAddress + "/" + prefix)
-            .put("gateway", gateway).put("part", bits != prefix)
+            .put("gateway", gateway).put("part", bits != prefix).put("vpn", network == null)
     }
 
     /** Wi-Fi or Ethernet with an IPv4 address; a VPN does not count. */
     fun lan(): Lan? = networks().filter { kind(it.third) == "wifi" || kind(it.third) == "ethernet" }.firstNotNullOfOrNull { (network, link, _) ->
         val own = link.linkAddresses.firstOrNull { it.address is Inet4Address && it.prefixLength in 8..30 } ?: return@firstNotNullOfOrNull null
         val gateway = link.routes.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress ?: ""
-        Lan(network, own.address as Inet4Address, own.prefixLength, gateway, link.interfaceName ?: "", link.dnsServers)
+        Lan(if (free(network)) network else null, own.address as Inet4Address, own.prefixLength, gateway, link.interfaceName ?: "", link.dnsServers)
     }
+
+    /** A VPN without "allow bypass" (WireGuard) forbids to use another network: EPERM. */
+    private fun free(network: Network): Boolean {
+        val socket = try { network.socketFactory.createSocket() } catch (_: Exception) { return false }
+        try { socket.close() } catch (_: Exception) { }
+        return true
+    }
+
+    /** The phone has not left the network and no VPN has appeared since: otherwise silence means nothing. */
+    private fun still(lan: Lan): Boolean = try { lan().let { it != null && it.ip == lan.ip && it.network == lan.network } } catch (_: Exception) { false }
+
+    /** Addresses of the phone itself on all its interfaces. */
+    private fun own(): Set<String> = try {
+        NetworkInterface.getNetworkInterfaces()?.toList()?.flatMap { it.inetAddresses.toList() }?.map { text(it) }?.toSet() ?: emptySet()
+    } catch (_: Exception) { emptySet() }
 
     fun scan() = run("scan") { job ->
         val lan = lan() ?: throw IllegalStateException("no_lan")
         answer(JSONObject().put("scan", lan.json().put("total", lan.count - 2)))
         val workers = Executors.newFixedThreadPool(48) { Thread(it, "scan").apply { isDaemon = true } }
         val done = java.util.concurrent.atomic.AtomicInteger()
+        val own = own()
+        val others = java.util.concurrent.atomic.AtomicInteger()
         val found = { ip: String, json: JSONObject -> if (!job.stopped) answer(JSONObject().put("device", json.put("ip", ip))) }
         // devices that tell about themselves
         pool.execute { try { upnp(lan, job, found) } catch (_: Exception) { } }
         val face = try { NetworkInterface.getByName(lan.face) } catch (_: Exception) { null }
         for (n in 1 until lan.count - 1) workers.execute {
             if (job.stopped) return@execute
-            val address = address(lan.first + n)
-            val ip = address.hostAddress!!
-            val ms = if (address == lan.ip) 0 else alive(lan, address, face)
-            if (ms >= 0) {
-                found(ip, JSONObject().put("ms", ms))
-                names(lan, address)?.let { found(ip, it) }
-            }
+            try {
+                val address = address(lan.first + n)
+                val ip = address.hostAddress!!
+                val ms = if (address == lan.ip) 0 else alive(lan, address, face)
+                if (ms >= 0) {
+                    if (ip !in own) others.incrementAndGet()
+                    found(ip, JSONObject().put("ms", ms))
+                    names(lan, address)?.let { found(ip, it) }
+                }
+            } catch (_: Exception) { }
             val ready = done.incrementAndGet()
             if (!job.stopped && ready % 16 == 0) answer(JSONObject().put("progress", ready))
         }
@@ -174,6 +195,9 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         while (!workers.awaitTermination(200, TimeUnit.MILLISECONDS)) if (job.stopped) { workers.shutdownNow(); return@run }
         // the last answers of UPnP
         Thread.sleep(1500)
+        if (!still(lan)) throw IllegalStateException("changed")
+        // everything went into the tunnel: it is not known who is here
+        if (lan.network == null && others.get() == 0) throw IllegalStateException("vpn")
     }
 
     /** Milliseconds or -1. ICMP first; many phones and computers with Windows are silent, but answer or refuse a connection. */
@@ -187,13 +211,14 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         return -1
     }
 
-    /** Which of the addresses answer; sleeping phones are asked three times. */
-    fun present(lan: Lan, ips: Set<String>, done: (Set<String>) -> Unit) = pool.execute {
+    /** Which of the addresses answer; sleeping phones are asked three times. null - not known: a VPN takes everything or the network has changed. */
+    fun present(lan: Lan, ips: Set<String>, done: (Set<String>?) -> Unit) = pool.execute {
         val here = java.util.Collections.synchronizedSet(HashSet<String>())
         val face = try { NetworkInterface.getByName(lan.face) } catch (_: Exception) { null }
         val own = lan.ip.hostAddress
         val workers = Executors.newFixedThreadPool(24) { Thread(it, "present").apply { isDaemon = true } }
-        ips.forEach { ip -> workers.execute {
+        val asked = if (lan.network == null) ips + lan.gateway else ips
+        asked.filter { it.isNotEmpty() }.forEach { ip -> workers.execute {
             for (turn in 0 until 3) {
                 if (turn > 0) try { Thread.sleep(1500) } catch (_: InterruptedException) { return@execute }
                 if (ip == own || try { alive(lan, InetAddress.getByName(ip), face) >= 0 } catch (_: Exception) { false }) { here.add(ip); break }
@@ -203,12 +228,13 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         try { workers.awaitTermination(25, TimeUnit.SECONDS) } catch (_: InterruptedException) { }
         workers.shutdownNow()
         val found = synchronized(here) { here.toSet() }
-        main.post { done(found) }
+        val known = still(lan) && (lan.network != null || (found - own()).isNotEmpty())
+        main.post { done(if (known) found else null) }
     }
 
     /** true - open, false - refused (so the device is there), null - no answer. */
     private fun connect(network: Network?, address: InetAddress, port: Int, timeout: Int): Boolean? {
-        val socket = network?.socketFactory?.createSocket() ?: Socket()
+        val socket = try { network?.socketFactory?.createSocket() } catch (_: Exception) { null } ?: Socket()
         return try {
             socket.connect(InetSocketAddress(address, port), timeout)
             true
@@ -221,13 +247,13 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         val json = JSONObject()
         val reverse = address.address.reversed().joinToString(".") { (it.toInt() and 255).toString() } + ".in-addr.arpa"
         val ask = { server: InetAddress, port: Int ->
-            try { Dns.query(server, port, reverse, "PTR", 700) { lan.network.bindSocket(it) }.firstOrNull { it.type == "PTR" }?.value } catch (_: Exception) { null }
+            try { Dns.query(server, port, reverse, "PTR", 700) { lan.network?.bindSocket(it) }.firstOrNull { it.type == "PTR" }?.value } catch (_: Exception) { null }
         }
         ask(address, 5353)?.let { json.put("mdns", it.removeSuffix(".local")) }
         lan.dns.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.let { server -> ask(server, 53)?.let { json.put("dns", it) } }
         try {
             DatagramSocket().use { socket ->
-                lan.network.bindSocket(socket)
+                lan.network?.bindSocket(socket)
                 netbios(socket, address, 137)?.let { (name, mac) ->
                     json.put("netbios", name)
                     if (mac.isNotEmpty()) json.put("mac", mac).put("vendor", vendor(mac))
@@ -241,7 +267,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         val ask = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: upnp:rootdevice\r\n\r\n".toByteArray()
         val seen = HashSet<String>()
         DatagramSocket().use { socket ->
-            lan.network.bindSocket(socket)
+            lan.network?.bindSocket(socket)
             socket.soTimeout = 500
             repeat(2) { socket.send(DatagramPacket(ask, ask.size, InetAddress.getByName("239.255.255.250"), 1900)) }
             val end = System.nanoTime() + 4_000_000_000L
@@ -277,7 +303,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         val lan = lan() ?: throw IllegalStateException("no_lan")
         val packet = magic(mac)
         DatagramSocket().use { socket ->
-            lan.network.bindSocket(socket)
+            (lan.network ?: throw IllegalStateException("vpn")).bindSocket(socket)
             socket.broadcast = true
             val everyone = listOf(InetAddress.getByName("255.255.255.255"), address((number(lan.ip) and mask(lan.prefix)) + (1L shl (32 - lan.prefix)) - 1))
             repeat(3) { everyone.forEach { to -> intArrayOf(9, 7).forEach { port -> socket.send(DatagramPacket(packet, packet.size, to, port)) } }; Thread.sleep(100) }

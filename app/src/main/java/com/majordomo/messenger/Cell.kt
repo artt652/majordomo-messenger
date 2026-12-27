@@ -47,7 +47,7 @@ class Cell(private val context: Context, private val send: (JSONObject) -> Unit)
     private val poll = object : Runnable {
         override fun run() {
             if (!running) return
-            ask()
+            try { ask() } catch (_: Exception) { }
             main.postDelayed(this, POLL)
         }
     }
@@ -110,8 +110,10 @@ class Cell(private val context: Context, private val send: (JSONObject) -> Unit)
         }
     }
 
-    private fun cells(sims: List<Sim>) {
-        if (!running) return
+    // a card may be turned off and the permission taken away at any moment
+    private fun cells(sims: List<Sim>) = try { if (running) read(sims) else Unit } catch (_: Exception) { }
+
+    private fun read(sims: List<Sim>) {
         val now = SystemClock.elapsedRealtimeNanos()
         val codes = sims.associate { it.slot to (it.phone.networkOperator ?: "") }
         val cells = JSONArray()
