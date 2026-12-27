@@ -136,6 +136,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         val bits = maxOf(prefix, 22)
         val first = number(ip) and mask(bits)
         val count = (1L shl (32 - bits)).toInt()
+        fun hosts(): List<String> = (1 until count - 1).map { address(first + it).hostAddress!! }
         val broadcast get() = address((first + count - 1))
         fun json(): JSONObject = JSONObject().put("ip", ip.hostAddress).put("prefix", prefix).put("net", address(number(ip) and mask(prefix)).hostAddress + "/" + prefix)
             .put("gateway", gateway).put("part", bits != prefix)
@@ -184,6 +185,25 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             if (connect(lan.network, address, port, 250) != null) return ms(at)
         }
         return -1
+    }
+
+    /** Which of the addresses answer; sleeping phones are asked three times. */
+    fun present(lan: Lan, ips: Set<String>, done: (Set<String>) -> Unit) = pool.execute {
+        val here = java.util.Collections.synchronizedSet(HashSet<String>())
+        val face = try { NetworkInterface.getByName(lan.face) } catch (_: Exception) { null }
+        val own = lan.ip.hostAddress
+        val workers = Executors.newFixedThreadPool(24) { Thread(it, "present").apply { isDaemon = true } }
+        ips.forEach { ip -> workers.execute {
+            for (turn in 0 until 3) {
+                if (turn > 0) try { Thread.sleep(1500) } catch (_: InterruptedException) { return@execute }
+                if (ip == own || try { alive(lan, InetAddress.getByName(ip), face) >= 0 } catch (_: Exception) { false }) { here.add(ip); break }
+            }
+        } }
+        workers.shutdown()
+        try { workers.awaitTermination(25, TimeUnit.SECONDS) } catch (_: InterruptedException) { }
+        workers.shutdownNow()
+        val found = synchronized(here) { here.toSet() }
+        main.post { done(found) }
     }
 
     /** true - open, false - refused (so the device is there), null - no answer. */

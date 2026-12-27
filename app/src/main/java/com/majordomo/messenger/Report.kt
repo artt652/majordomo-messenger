@@ -20,7 +20,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 /**
- * Readings of the tools (Bluetooth sensors, Wi-Fi, mobile network, the phone itself) for MajorDoMo and an MQTT broker.
+ * Readings of the tools (Bluetooth sensors, pinned Wi-Fi networks and network devices, mobile network, the phone itself) for MajorDoMo and an MQTT broker.
  * On the screen the page gives them, this one only publishes them to the broker. With the app closed (optional, off by default)
  * BackgroundSessionService keeps it working: it reads everything itself from time to time, states of Bluetooth sensors go at once.
  * What to give is chosen on the page. A row: {tool, k: key, n: title, e: unit, v: value, s: 1 - the same for all devices}. Main thread only.
@@ -28,7 +28,7 @@ import java.math.RoundingMode
 @SuppressLint("StaticFieldLeak", "MissingPermission") // application context only; permissions are checked before every reading
 object Report {
     val PERIODS = listOf(5, 10, 15, 30, 60, 120)
-    private const val READ = 6_000L // sensors and cells answer in this time
+    private const val READ = 8_000L // sensors, cells and a search for networks answer in this time
     private const val SOON = 1_500L // values of one packet go together
     private const val PREFIX = "majordomo_message"
 
@@ -39,6 +39,10 @@ object Report {
     private var awake: PowerManager.WakeLock? = null
     private var device: Device? = null
     private var cell: Cell? = null
+    private var wifi: Wifi? = null
+    private var networks: JSONArray? = null // the last search
+    private var checks = 0 // the number of the current check of network devices, 0 - none
+    private var last = 0
     private val read = LinkedHashMap<String, Any>()
     private val heard = HashMap<String, Pair<Any, Long>>() // Bluetooth: key to the value and when
     private val stamps = HashMap<String, String>()
@@ -75,13 +79,14 @@ object Report {
 
     val period: Int get() = minutes
     val listens: Boolean get() = works("bluetooth")
-    val wanted: Boolean get() = listOf("bluetooth", "wifi", "cell", "device").any { works(it) }
+    val wanted: Boolean get() = listOf("bluetooth", "wifi", "net", "cell", "device").any { works(it) }
     /** Android gives the network and the cells in the background only to a service that uses the location. */
     val located: Boolean get() = works("wifi") || works("cell") || (Build.VERSION.SDK_INT < 31 && listens)
 
-    /** From the page: {minutes, back, server, mqtt: [tools], names: {"tool/key": {n, e}}, device, sensors: {mac: key}, people: [{name, w}]} */
+    /** From the page: {minutes, back, server, mqtt: [tools], names: {"tool/key": {n, e}}, device, sensors: {mac: key}, people: [{name, w}],
+     *  wifi: [{bssid, ssid}], net: {"192.168.1.0/24": [{id: MAC or IP, ip}]}, sure: [networks that the server knows as its own]} */
     fun configure(json: JSONObject) {
-        listOf("minutes", "back", "server", "mqtt", "names", "device", "sensors", "people").forEach { if (json.has(it)) config.put(it, json.get(it)) }
+        listOf("minutes", "back", "server", "mqtt", "names", "device", "sensors", "people", "wifi", "net", "sure").forEach { if (json.has(it)) config.put(it, json.get(it)) }
         config.put("on", (config.optJSONArray("back")?.length() ?: 0) > 0).remove("stopped")
         save()
         if (active && !foreground) plan(minutes * 60_000L)
@@ -110,7 +115,7 @@ object Report {
         val b = broker
         val shown = JSONObject().put("host", b.optString("host")).put("port", b.optInt("port", 1883)).put("tls", b.optBoolean("tls")).put("user", b.optString("user")).put("retain", b.optBoolean("retain", true))
             .put("prefix", b.optString("prefix", PREFIX)).put("name", b.optString("name", model())).put("has_pass", b.optString("pass").isNotEmpty())
-        return JSONObject().put("broker", shown).put("minutes", minutes).put("periods", JSONArray(PERIODS)).put("stopped", config.optBoolean("stopped"))
+        return JSONObject().put("broker", shown).put("minutes", minutes).put("periods", JSONArray(PERIODS)).put("stopped", config.optBoolean("stopped")).put("pins", 1)
             .put("server", part("server_state")).put("mqtt", part("mqtt_state"))
     }
 
@@ -141,6 +146,7 @@ object Report {
         main.removeCallbacks(hurry)
         soon.clear()
         quiet()
+        checks = 0
         alarms().cancel(alarm())
         if (awake?.isHeld == true) awake?.release()
     }
@@ -150,6 +156,8 @@ object Report {
         device = null
         cell?.stop()
         cell = null
+        wifi?.stop()
+        wifi = null
     }
 
     private fun alarms() = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -165,35 +173,103 @@ object Report {
 
     /** Read everything and give it. */
     fun run() {
-        if (!active || foreground || device != null || cell != null) return
+        if (!active || foreground || device != null || cell != null || wifi != null || checks != 0) return
         config.put("tried", System.currentTimeMillis() / 1000)
         save()
         plan(minutes * 60_000L)
         val lock = awake ?: (context.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, context.packageName + ":Report")
             .apply { setReferenceCounted(false) }.also { awake = it }
-        lock.acquire(READ + 20_000L)
+        lock.acquire(READ + if (works("net")) 40_000L else 20_000L)
         read.clear()
         if (works("device")) device = Device(context) { deviceValues(it, read) }.also {
             it.start()
             if (known().any { key -> key.startsWith("device/me/s") }) it.sense(true)
         }
         if (works("cell") && Cell.problem(context) == null) cell = Cell(context) { cellValues(it, read) }.also { it.start() }
-        if (works("wifi")) wifi()
+        networks = null
+        if (works("wifi") && pins().isNotEmpty()) {
+            connected()
+            if (Wifi.problem(context) == null) wifi = Wifi(context) { json -> json.optJSONArray("list")?.let { networks = it } }.also { it.start() }
+        }
+        if (works("net")) devices()
         main.postDelayed(finish, READ)
     }
 
     private fun known(): List<String> = config.optJSONObject("names")?.keys()?.asSequence()?.toList() ?: emptyList()
 
+    private fun pins(): Map<String, String> = config.optJSONArray("wifi")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.associate { it.optString("bssid") to it.optString("ssid") } } ?: emptyMap()
+
+    /** Pinned networks in the results of a search. Android may refresh only a part of them or nothing: then what is not heard is unknown. */
+    internal fun wifiValues(list: JSONArray, to: MutableMap<String, Any>) {
+        val heard = (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optLong("age") <= 30 }.associate { it.optString("bssid") to it.optInt("level") }
+        val whole = heard.isNotEmpty() && heard.size * 2 >= list.length()
+        pins().keys.forEach { bssid ->
+            heard[bssid]?.let { to["wifi/$bssid/level"] = it }
+            if (whole || bssid in heard) to["wifi/$bssid/presence"] = if (bssid in heard) 1 else 0
+        }
+    }
+
     @Suppress("DEPRECATION")
-    private fun wifi() {
+    private fun connected() {
+        val pins = pins()
         val info = try { (context.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo } catch (_: Exception) { null } ?: return
-        if (info.linkSpeed <= 0 || info.rssi <= -127) return // not connected
+        if (info.linkSpeed <= 0 || info.rssi <= -127) { // not connected
+            pins.keys.forEach { read["wifi/$it/connected"] = 0 }
+            return
+        }
+        // hidden by Android without the location
+        val bssid = info.bssid?.takeIf { it != "02:00:00:00:00:00" } ?: return
+        val ssid = info.ssid?.removeSurrounding("\"")?.takeIf { it != "<unknown ssid>" } ?: ""
+        pins.keys.forEach { read["wifi/$it/connected"] = if (it == bssid) 1 else 0 }
+        // the network may have several points of access
+        if (bssid !in pins && (ssid.isEmpty() || ssid !in pins.values)) return
         read["wifi/me/level"] = info.rssi
         read["wifi/me/speed"] = info.linkSpeed
-        // hidden by Android without the location
-        val ssid = info.ssid?.removeSurrounding("\"") ?: ""
-        if (ssid.isNotEmpty() && ssid != "<unknown ssid>") read["wifi/me/ssid"] = ssid
-        info.bssid?.takeIf { it != "02:00:00:00:00:00" }?.let { read["wifi/me/bssid"] = it }
+        if (ssid.isNotEmpty()) read["wifi/me/ssid"] = ssid
+        read["wifi/me/bssid"] = bssid
+    }
+
+    /** Pinned devices of the network where the phone is. Android hides MAC addresses, the server tells them if it is in the same network. */
+    private fun devices() {
+        val net = Net(context) { }
+        val lan = try { net.lan() } catch (_: Exception) { null } ?: return
+        val name = lan.json().getString("net")
+        val pinned = config.optJSONObject("net")?.optJSONArray(name)?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: return
+        val own = lan.ip.hostAddress ?: return
+        val sure = config.optJSONArray("sure")?.let { a -> (0 until a.length()).any { a.optString(it) == name } } == true
+        checks = ++last
+        val check = last
+        val go = { macs: Map<String, String> ->
+            if (check == checks) {
+                val where = addresses(pinned.associate { it.getString("id") to it.optString("ip") }, macs)
+                net.present(lan, where.values.flatten().toSet()) { here -> if (check == checks) {
+                    checks = 0
+                    deliver(pinned.map { p ->
+                        val at = where[p.getString("id")]?.firstOrNull { it in here }
+                        if (at != null) p.put("ip", at)
+                        row("net/${p.getString("id")}/connected", if (at != null) 1 else 0)
+                    })
+                } }
+            }
+        }
+        if (Watch.url.isEmpty()) { go(emptyMap()); return }
+        // in a large network the server is not made to look through all of it
+        val ask = if (lan.count <= 256) lan.hosts() else (pinned.map { it.optString("ip") } + own).filter { it.isNotEmpty() }
+        Watch.post(mapOf("mode" to "net_arp", "ips" to ask.joinToString(","))) { json ->
+            val list = json?.optJSONObject("list")
+            when {
+                list != null && json.optString("you") == own -> go(list.keys().asSequence().associateWith { list.getString(it) })
+                // the server used to see the phone here: now it is in another network with the same addresses
+                sure -> if (check == checks) checks = 0
+                else -> go(emptyMap())
+            }
+        }
+    }
+
+    /** Where to look for the devices. [macs] - IP to MAC, may have old addresses too. An address that belongs to another device now is not theirs. */
+    internal fun addresses(pinned: Map<String, String>, macs: Map<String, String>): Map<String, List<String>> = pinned.mapValues { (id, ip) ->
+        if (':' !in id) listOf(id)
+        else macs.filterValues { it == id }.keys.toList().ifEmpty { listOfNotNull(ip.takeIf { it.isNotEmpty() && it !in macs }) }
     }
 
     private var types = emptyMap<Int, Int>()
@@ -240,6 +316,7 @@ object Report {
 
     private fun gathered() {
         quiet()
+        networks?.let { wifiValues(it, read) }
         val names = known().toSet()
         val fresh = SystemClock.elapsedRealtime() - minutes * 60_000L - 600_000L
         // sensors that the page has never shown have no name there
@@ -345,8 +422,6 @@ object Report {
         save()
         onChange?.invoke()
     }
-
-
 }
 
 /** Time to read; "stop" in the notification of the service. */
