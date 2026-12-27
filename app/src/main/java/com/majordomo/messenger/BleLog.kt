@@ -55,12 +55,17 @@ object BleLog {
         if (::context.isInitialized) return
         context = from.applicationContext
         prefs = context.getSharedPreferences("ble", Context.MODE_PRIVATE)
+        Report.init(from)
         read()
     }
 
     val on: Boolean get() = prefs.getBoolean("on", false)
     val count: Int get() = steps.size
-    val wanted: Boolean get() = on && steps.isNotEmpty() && uuids.isNotEmpty()
+    private val chosen: Boolean get() = steps.isNotEmpty() && uuids.isNotEmpty()
+    /** The packets go to the file. */
+    val recording: Boolean get() = on && chosen
+    /** The sensors are listened to: for the file or for Report. */
+    val wanted: Boolean get() = (on || Report.listens) && chosen
     private val file: File get() = File(context.noBackupFilesDir, "ble.log")
 
     /** {on, sensors: {mac: seconds between records}, uuids: [service data to listen to]} */
@@ -147,7 +152,8 @@ object BleLog {
         val now = System.currentTimeMillis()
         last[key]?.let { (was, at) -> if (now >= at && now - at < (if (was == text) SAME else step)) return }
         last[key] = text to now
-        write("${now / 1000} $mac ${result.rssi} $text\n")
+        if (on) write("${now / 1000} $mac ${result.rssi} $text\n")
+        Report.packet(mac, parts.associate { it.substringBefore(':') to it.substringAfter(':') })
     }
 
     private fun write(line: String) {

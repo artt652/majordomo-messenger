@@ -1,0 +1,365 @@
+package com.majordomo.messenger
+
+import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+/**
+ * Readings of the tools (Bluetooth sensors, Wi-Fi, mobile network, the phone itself) for MajorDoMo and an MQTT broker.
+ * On the screen the page gives them, this one only publishes them to the broker. With the app closed (optional, off by default)
+ * BackgroundSessionService keeps it working: it reads everything itself from time to time, states of Bluetooth sensors go at once.
+ * What to give is chosen on the page. A row: {tool, k: key, n: title, e: unit, v: value, s: 1 - the same for all devices}. Main thread only.
+ */
+@SuppressLint("StaticFieldLeak", "MissingPermission") // application context only; permissions are checked before every reading
+object Report {
+    val PERIODS = listOf(5, 10, 15, 30, 60, 120)
+    private const val READ = 6_000L // sensors and cells answer in this time
+    private const val SOON = 1_500L // values of one packet go together
+    private const val PREFIX = "majordomo_message"
+
+    private lateinit var context: Context
+    private val main = Handler(Looper.getMainLooper())
+    private var config = JSONObject()
+    private var active = false
+    private var awake: PowerManager.WakeLock? = null
+    private var device: Device? = null
+    private var cell: Cell? = null
+    private val read = LinkedHashMap<String, Any>()
+    private val heard = HashMap<String, Pair<Any, Long>>() // Bluetooth: key to the value and when
+    private val stamps = HashMap<String, String>()
+    private val soon = LinkedHashMap<String, JSONObject>()
+    private val tick = Runnable { run() }
+    private val finish = Runnable { gathered() }
+    private val hurry = Runnable { val rows = soon.values.toList(); soon.clear(); deliver(rows) }
+    var onChange: (() -> Unit)? = null
+
+    /** The app is on the screen: the page gives the readings. */
+    var foreground = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) cancel() else if (active) plan(minutes * 60_000L)
+        }
+
+    private val file: File get() = File(context.noBackupFilesDir, "report.json") // has the password of the broker and the keys of the sensors
+
+    fun init(from: Context) {
+        if (::context.isInitialized) return
+        context = from.applicationContext
+        config = try { JSONObject(file.readText()) } catch (_: Exception) { JSONObject() }
+    }
+
+    private fun save() { try { file.writeText(config.toString()) } catch (_: java.io.IOException) { } }
+
+    private fun has(list: String, tool: String): Boolean = config.optJSONArray(list)?.let { a -> (0 until a.length()).any { a.optString(it) == tool } } == true
+    private val broker: JSONObject get() = config.optJSONObject("broker") ?: JSONObject()
+    private val minutes: Int get() = config.optInt("minutes").takeIf { it in PERIODS } ?: 15
+    private fun toServer(tool: String) = has("server", tool) && Watch.url.isNotEmpty()
+    private fun toBroker(tool: String) = has("mqtt", tool) && broker.optString("host").isNotEmpty()
+    private fun works(tool: String) = config.optBoolean("on") && has("back", tool) && (toServer(tool) || toBroker(tool))
+
+    val period: Int get() = minutes
+    val listens: Boolean get() = works("bluetooth")
+    val wanted: Boolean get() = listOf("bluetooth", "wifi", "cell", "device").any { works(it) }
+    /** Android gives the network and the cells in the background only to a service that uses the location. */
+    val located: Boolean get() = works("wifi") || works("cell") || (Build.VERSION.SDK_INT < 31 && listens)
+
+    /** From the page: {minutes, back, server, mqtt: [tools], names: {"tool/key": {n, e}}, device, sensors: {mac: key}, people: [{name, w}]} */
+    fun configure(json: JSONObject) {
+        listOf("minutes", "back", "server", "mqtt", "names", "device", "sensors", "people").forEach { if (json.has(it)) config.put(it, json.get(it)) }
+        config.put("on", (config.optJSONArray("back")?.length() ?: 0) > 0).remove("stopped")
+        save()
+        if (active && !foreground) plan(minutes * 60_000L)
+    }
+
+    /** {host, port, tls, user, pass, prefix, name, retain}; without pass the old one stays, but only for the same broker and user. */
+    fun setBroker(json: JSONObject) {
+        val old = broker
+        val new = JSONObject().put("host", json.optString("host").trim()).put("port", json.optInt("port").takeIf { it in 1..65535 } ?: if (json.optBoolean("tls")) 8883 else 1883)
+            .put("tls", json.optBoolean("tls")).put("user", json.optString("user").trim()).put("retain", json.optBoolean("retain"))
+            .put("prefix", clean(json.optString("prefix")).trim('/').ifEmpty { PREFIX }).put("name", clean(json.optString("name")).replace('/', '_').ifEmpty { model() })
+        val pass = json.optString("pass")
+        val same = listOf("host", "port", "user", "tls").all { old.opt(it) == new.opt(it) }
+        new.put("pass", pass.ifEmpty { if (same) old.optString("pass") else "" })
+        config.put("broker", new)
+        save()
+    }
+
+    fun turnOff() {
+        config.put("on", false).put("stopped", true)
+        save()
+    }
+
+    /** For the page; the password stays here. */
+    fun state(): JSONObject {
+        val b = broker
+        val shown = JSONObject().put("host", b.optString("host")).put("port", b.optInt("port", 1883)).put("tls", b.optBoolean("tls")).put("user", b.optString("user")).put("retain", b.optBoolean("retain", true))
+            .put("prefix", b.optString("prefix", PREFIX)).put("name", b.optString("name", model())).put("has_pass", b.optString("pass").isNotEmpty())
+        return JSONObject().put("broker", shown).put("minutes", minutes).put("periods", JSONArray(PERIODS)).put("stopped", config.optBoolean("stopped"))
+            .put("server", part("server_state")).put("mqtt", part("mqtt_state"))
+    }
+
+    private fun part(name: String) = config.optJSONObject(name) ?: JSONObject()
+
+    private fun model() = clean(Build.MODEL ?: "").replace('/', '_').lowercase().ifEmpty { "phone" }
+    // signs that mean something in topics
+    private fun clean(s: String) = s.trim().replace(Regex("[+#$\\u0000-\\u001F\\s]+"), "_")
+
+    fun start() {
+        if (active) return
+        active = true
+        // not at every start of the service: a restarted process goes on with the same schedule
+        val passed = System.currentTimeMillis() / 1000 - config.optLong("tried")
+        if (!foreground) plan(if (passed in 0 until minutes * 60L) minutes * 60_000L - passed * 1000 else 3_000L)
+    }
+
+    fun stop() {
+        if (!active) return
+        active = false
+        cancel()
+        heard.clear()
+    }
+
+    private fun cancel() {
+        main.removeCallbacks(tick)
+        main.removeCallbacks(finish)
+        main.removeCallbacks(hurry)
+        soon.clear()
+        quiet()
+        alarms().cancel(alarm())
+        if (awake?.isHeld == true) awake?.release()
+    }
+
+    private fun quiet() {
+        device?.stop()
+        device = null
+        cell?.stop()
+        cell = null
+    }
+
+    private fun alarms() = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    private fun alarm(): PendingIntent = PendingIntent.getBroadcast(context, 5, Intent(context, ReportReceiver::class.java).setAction(ReportReceiver.ACTION_TICK),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    // the handler does not run while the phone sleeps, the alarm wakes it
+    private fun plan(delay: Long) {
+        main.removeCallbacks(tick)
+        main.postDelayed(tick, delay)
+        alarms().setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, alarm())
+    }
+
+    /** Read everything and give it. */
+    fun run() {
+        if (!active || foreground || device != null || cell != null) return
+        config.put("tried", System.currentTimeMillis() / 1000)
+        save()
+        plan(minutes * 60_000L)
+        val lock = awake ?: (context.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, context.packageName + ":Report")
+            .apply { setReferenceCounted(false) }.also { awake = it }
+        lock.acquire(READ + 20_000L)
+        read.clear()
+        if (works("device")) device = Device(context) { deviceValues(it, read) }.also {
+            it.start()
+            if (known().any { key -> key.startsWith("device/me/s") }) it.sense(true)
+        }
+        if (works("cell") && Cell.problem(context) == null) cell = Cell(context) { cellValues(it, read) }.also { it.start() }
+        if (works("wifi")) wifi()
+        main.postDelayed(finish, READ)
+    }
+
+    private fun known(): List<String> = config.optJSONObject("names")?.keys()?.asSequence()?.toList() ?: emptyList()
+
+    @Suppress("DEPRECATION")
+    private fun wifi() {
+        val info = try { (context.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo } catch (_: Exception) { null } ?: return
+        if (info.linkSpeed <= 0 || info.rssi <= -127) return // not connected
+        read["wifi/me/level"] = info.rssi
+        read["wifi/me/speed"] = info.linkSpeed
+        // hidden by Android without the location
+        val ssid = info.ssid?.removeSurrounding("\"") ?: ""
+        if (ssid.isNotEmpty() && ssid != "<unknown ssid>") read["wifi/me/ssid"] = ssid
+        info.bssid?.takeIf { it != "02:00:00:00:00:00" }?.let { read["wifi/me/bssid"] = it }
+    }
+
+    private var types = emptyMap<Int, Int>()
+
+    /** The same keys as the page has. */
+    internal fun deviceValues(json: JSONObject, to: MutableMap<String, Any>) {
+        json.optJSONArray("sensors")?.let { list ->
+            // a twin that also wakes the phone is not needed
+            val all = (0 until list.length()).map { list.getJSONObject(it) }
+            types = all.filter { s -> !s.optBoolean("once") && (!s.optBoolean("wake") || all.none { it !== s && !it.optBoolean("wake") && it.optInt("type") == s.optInt("type") }) }.associate { it.getInt("id") to it.getInt("type") }
+        }
+        json.optJSONObject("values")?.let { values -> values.keys().forEach { id -> types[id.toInt()]?.let { type -> to["device/me/s$type"] = values.getJSONArray(id).optDouble(0) } } }
+        val live = json.optJSONObject("live") ?: return
+        live.optJSONObject("battery")?.let { b ->
+            to["device/me/battery"] = b.optInt("level")
+            to["device/me/charging"] = if (b.optInt("plugged") != 0) 1 else 0
+            to["device/me/temperature"] = b.optDouble("temp")
+            b.optDouble("voltage", 0.0).takeIf { it > 0 }?.let { to["device/me/voltage"] = if (it > 1000) it / 1000 else it }
+            Math.abs(b.optDouble("current", 0.0)).takeIf { it > 0 }?.let { to["device/me/current"] = Math.round(if (it >= 10000) it / 1000 else it) }
+        }
+        live.optJSONObject("memory")?.let { m -> if (m.optDouble("total", 0.0) > 0) to["device/me/memory"] = Math.round(m.optDouble("free") / m.optDouble("total") * 100) }
+        live.optJSONArray("zones")?.let { z -> (0 until z.length()).map { z.getJSONArray(it).getDouble(1) }.maxOrNull()?.let { to["device/me/hottest"] = it } }
+    }
+
+    internal fun cellValues(json: JSONObject, to: MutableMap<String, Any>) {
+        val all = json.optJSONArray("cells")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: return
+        val sims = json.optJSONArray("sims")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } ?: listOf(JSONObject().put("net", json.optJSONObject("net") ?: JSONObject()))
+        sims.forEach { sim ->
+            val slot = if (sim.has("slot")) sim.getInt("slot") else null
+            val net = sim.optJSONObject("net") ?: JSONObject()
+            val cells = all.filter { slot == null || !it.has("slot") || it.getInt("slot") == slot }
+            val served = cells.filter { it.optBoolean("reg") }
+            val best = served.firstOrNull { it.optString("mcc") + it.optString("mnc") == net.optString("code") } ?: served.firstOrNull() ?: return@forEach
+            val key = "cell/sim" + (if (slot == null) "" else (slot + 1).toString())
+            mapOf("dbm" to "level", "sinr" to "sinr", "rsrq" to "rsrq").forEach { (name, k) -> if (best.has(name)) to["$key/$k"] = best.getDouble(name) }
+            if (best.has("cid")) to["$key/cell"] = best.get("cid").toString()
+            val type = best.optString("type")
+            val five = type != "NR" && cells.any { it.optString("type") == "NR" && (it.optBoolean("reg") || it.optBoolean("second")) }
+            to["$key/net"] = listOf(net.optString("operator").ifEmpty { best.optString("name") }, (GENERATIONS[type] ?: "") + if (five) " + 5G" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+        }
+    }
+
+    private val GENERATIONS = mapOf("GSM" to "2G", "WCDMA" to "3G", "TDSCDMA" to "3G", "LTE" to "4G", "NR" to "5G")
+
+    private fun gathered() {
+        quiet()
+        val names = known().toSet()
+        val fresh = SystemClock.elapsedRealtime() - minutes * 60_000L - 600_000L
+        // sensors that the page has never shown have no name there
+        val rows = read.filter { !it.key.startsWith("device/me/s") || it.key in names }.map { (k, v) -> row(k, v) } +
+            heard.filter { it.value.second > fresh }.map { (k, v) -> row(k, v.first) }
+        deliver(rows)
+    }
+
+    private fun row(key: String, v: Any): JSONObject {
+        val tool = key.substringBefore('/')
+        val name = config.optJSONObject("names")?.optJSONObject(key)
+        return JSONObject().put("tool", tool).put("k", key.substringAfter('/')).put("n", name?.optString("n") ?: "").put("e", name?.optString("e") ?: "").put("v", if (v is Double) round(v) else v)
+            .put("s", if (tool == "bluetooth" || tool == "net") 1 else 0)
+    }
+
+    private fun round(v: Double): Any = if (v.isNaN() || v.isInfinite()) 0 else BigDecimal(v).setScale(3, RoundingMode.HALF_UP).toDouble().let { if (it % 1 == 0.0) it.toLong() else it }
+
+    /** A packet heard by BleLog. */
+    fun packet(mac: String, data: Map<String, String>) {
+        if (!active || foreground || !listens) return
+        val keys = config.optJSONObject("sensors") ?: return
+        if (!keys.has(mac)) return
+        val reading = BleDecoder.decode(mac, data, keys.optString(mac)) ?: return
+        val now = SystemClock.elapsedRealtime()
+        // scales repeat the last weighing for a long time
+        val scale = reading.stamp != null
+        if (scale && stamps.put(mac, reading.stamp!! + reading.values.size) == reading.stamp + reading.values.size) return
+        reading.values.forEach { (k, v) ->
+            val key = "bluetooth/$mac/$k"
+            val value: Any = if (k.substringBefore('#') in BleDecoder.STATES) (if (v != 0.0) 1 else 0) else v
+            val old = heard[key]?.first
+            if (scale) quick(row(key, value))
+            else {
+                heard[key] = value to now
+                if (value is Int && value != old || k.startsWith("weight") && value != old) quick(row(key, value))
+            }
+            if (k.startsWith("weight") && (scale || value != old)) person(if (k == "weight_lb") v * 0.45359237 else v)?.let { quick(row("bluetooth/$mac/weight/$it", if (k == "weight_lb") v * 0.45359237 else v)) }
+        }
+    }
+
+    private fun quick(row: JSONObject) {
+        soon[row.getString("k")] = row
+        main.removeCallbacks(hurry)
+        main.postDelayed(hurry, SOON)
+    }
+
+    /** Whose weight it is, by the rule of the page: the closest last weight, 8% at most. */
+    private fun person(kg: Double): String? {
+        val list = config.optJSONArray("people") ?: return null
+        val people = (0 until list.length()).map { list.getJSONObject(it) }
+        val found = people.filter { it.optDouble("w", 0.0) > 0 && Math.abs(it.getDouble("w") - kg) / it.getDouble("w") <= 0.08 }.minByOrNull { Math.abs(it.getDouble("w") - kg) / it.getDouble("w") }
+            ?: people.firstOrNull { it.optDouble("w", 0.0) <= 0 } ?: return null
+        found.put("w", kg)
+        return found.optString("name").ifEmpty { null }
+    }
+
+    private fun deliver(rows: List<JSONObject>) {
+        val server = rows.filter { toServer(it.getString("tool")) }
+        if (server.isNotEmpty()) Watch.post(mapOf("mode" to "tool_values", "device" to config.optString("device"), "model" to (Build.MODEL ?: ""), "rows" to JSONArray(server).toString())) { json ->
+            note("server_state", if (json == null) "no_server" else if (json.optInt("ok") == 1) "" else json.optString("error", "no_access"))
+        }
+        publish(rows.filter { toBroker(it.getString("tool")) })
+    }
+
+    /** To the broker, from the page too; no rows and [check] - only try to connect. */
+    fun publish(rows: List<JSONObject>, check: Boolean = false, done: (String) -> Unit = {}) {
+        val b = broker
+        if (rows.isEmpty() && !check) return
+        if (b.optString("host").isEmpty()) { done("no_broker"); return }
+        // the phone may fall asleep before the answer
+        val lock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, context.packageName + ":Mqtt").apply { setReferenceCounted(false) }
+        lock.acquire(40_000L)
+        val to = Mqtt.Broker(b.getString("host"), b.getInt("port"), b.optBoolean("tls"), b.optString("user"), b.optString("pass"), "mm_" + config.optString("device", "app").ifEmpty { "app" })
+        Mqtt.send(to, rows.map { topic(b, it) to it.get("v").toString() }, b.optBoolean("retain")) { error ->
+            main.post {
+                if (lock.isHeld) lock.release()
+                note("mqtt_state", error)
+                done(error)
+            }
+        }
+    }
+
+    /** prefix/phone/tool/what, for common sensors prefix/tool/address/what. */
+    internal fun topic(b: JSONObject, row: JSONObject): String {
+        val key = clean(row.getString("k").replace(":", ""))
+        val tool = row.getString("tool")
+        return b.getString("prefix") + "/" + if (row.optInt("s") == 1) "$tool/$key" else b.getString("name") + "/" + tool + "/" + key.removePrefix("me/")
+    }
+
+    /** A mark of the position made by GeoMark. */
+    fun geo(fields: Map<String, String>) {
+        if (!toBroker("geo")) return
+        val rows = ArrayList<JSONObject>()
+        val add = { k: String, v: String? -> if (!v.isNullOrEmpty()) rows.add(JSONObject().put("tool", "geo").put("k", k).put("v", v)) }
+        add("place", fields["lat"] + "," + fields["lon"])
+        listOf("accuracy", "speed", "battery", "charging").forEach { add(it, fields[it]) }
+        publish(rows)
+    }
+
+    private fun note(name: String, error: String) {
+        val state = JSONObject().put("at", if (error.isEmpty()) System.currentTimeMillis() / 1000 else part(name).optLong("at")).put("error", error)
+        try { config.put(name, state) } catch (_: JSONException) { }
+        save()
+        onChange?.invoke()
+    }
+
+
+}
+
+/** Time to read; "stop" in the notification of the service. */
+class ReportReceiver : BroadcastReceiver() {
+    companion object {
+        const val ACTION_TICK = "com.majordomo.messenger.action.REPORT_TICK"
+        const val ACTION_STOP = "com.majordomo.messenger.action.REPORT_STOP"
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        Watch.init(context)
+        Report.init(context)
+        if (intent.action == ACTION_STOP) Report.turnOff() else Report.run()
+        BackgroundSessionService.update(context)
+    }
+}

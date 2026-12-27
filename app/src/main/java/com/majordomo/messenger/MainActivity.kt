@@ -1441,6 +1441,37 @@ class MainActivity : Activity() {
         }
     }
 
+    // Readings of the tools for an MQTT broker and with the app closed: what and where is chosen on the page
+    private fun giveDo(raw: String) {
+        if (!known(site.url ?: "")) return
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        Report.init(this)
+        Report.onChange = { sendGive(org.json.JSONObject().put("state", Report.state())) }
+        when (json.optString("do")) {
+            "set" -> {
+                val was = Report.wanted
+                Report.configure(json)
+                if (Report.wanted && !was) requestNotifications(0)
+                BackgroundSessionService.update(this)
+            }
+            "broker" -> {
+                Report.setBroker(json)
+                BackgroundSessionService.update(this)
+                if (json.optString("host").isNotBlank()) Report.publish(emptyList(), check = true) { sendGive(org.json.JSONObject().put("checked", it.ifEmpty { "ok" })) }
+            }
+            "mqtt" -> {
+                val rows = json.optJSONArray("rows") ?: return
+                Report.publish((0 until rows.length()).mapNotNull { rows.optJSONObject(it) }) { sendGive(org.json.JSONObject().put("given", it.ifEmpty { "ok" })) }
+                return
+            }
+        }
+        sendGive(org.json.JSONObject().put("state", Report.state()))
+    }
+
+    private fun sendGive(json: org.json.JSONObject) {
+        if (!isDestroyed && known(site.url ?: "")) site.evaluateJavascript("window.tmAppGive && window.tmAppGive($json)", null)
+    }
+
     // The "Location" chat and sharing a position
     private fun geoOpen(on: Boolean) {
         geoWanted = on && known(site.url ?: "")
@@ -1713,6 +1744,11 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun giveDo(json: String) {
+            ui { giveDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2925,11 +2961,14 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         started = true
+        Report.init(this)
+        Report.foreground = true
         if (copyShown || (covered && failedUrl != null)) reconnect()
     }
 
     override fun onStop() {
         started = false
+        Report.foreground = false
         if (bleWanted) ble.stop()
         if (wifiWanted) wifi.stop()
         if (cellWanted) cell.stop()
@@ -2978,6 +3017,7 @@ class MainActivity : Activity() {
         cellWanted = false
         cell.stop()
         geoWanted = false
+        Report.onChange = null
         geo.stop()
         deviceWanted = false
         device.stop()

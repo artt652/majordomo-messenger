@@ -228,7 +228,10 @@ object GeoMark {
         asking = null
         val place = found
         if (place == null) { done("no_place"); return }
-        Watch.post(fields(place)) { json -> done(if (json == null) "no_server" else if (json.optInt("ok") == 1) "" else json.optString("error", "no_access")) }
+        val fields = fields(place)
+        Report.init(context)
+        Report.geo(fields)
+        Watch.post(fields) { json -> done(if (json == null) "no_server" else if (json.optInt("ok") == 1) "" else json.optString("error", "no_access")) }
     }
 
     private fun fields(l: Location): Map<String, String> {

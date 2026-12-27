@@ -15,7 +15,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
-/** Keeps the app alive in the background: for the open page (Watch.session), to watch the server without it (Watch.wanted), for Bluetooth sensors (BleLog.wanted). */
+/** Keeps the app alive in the background: for the open page (Watch.session), to watch the server without it (Watch.wanted), for Bluetooth sensors (BleLog.wanted), to give readings (Report.wanted). */
 class BackgroundSessionService : Service() {
     companion object {
         private const val CHANNEL_ID = "majordomo_background_session"
@@ -28,7 +28,7 @@ class BackgroundSessionService : Service() {
             Watch.init(context)
             BleLog.init(context)
             GeoMark.init(context)
-            val needed = Watch.session || Watch.wanted || BleLog.wanted || GeoMark.wanted
+            val needed = Watch.session || Watch.wanted || BleLog.wanted || GeoMark.wanted || Report.wanted
             if (!needed && !alive) return
             try {
                 // a running service stops by itself: stopping one that has not shown its notification yet is a crash
@@ -84,7 +84,7 @@ class BackgroundSessionService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (Build.VERSION.SDK_INT >= 29) {
             // the position in the background is given only to a service of this type; so are Bluetooth results in Android 10 and 11
-            val location = (GeoMark.wanted || (Build.VERSION.SDK_INT < 31 && BleLog.wanted)) && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            val location = (GeoMark.wanted || Report.located || (Build.VERSION.SDK_INT < 31 && BleLog.wanted)) && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
             val base = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             try {
                 startForeground(NOTIFICATION_ID, notification(), if (location) base or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else base)
@@ -97,8 +97,9 @@ class BackgroundSessionService : Service() {
         if (Watch.wanted) Watch.start() else Watch.stop()
         if (BleLog.wanted) BleLog.start() else BleLog.stop()
         if (GeoMark.wanted) GeoMark.start() else GeoMark.stop()
+        if (Report.wanted) Report.start() else Report.stop()
         if (!Watch.session && !Watch.wanted && !UnreadNotifications.live && !Watch.follows) UnreadNotifications.clear()
-        if (!Watch.session && !Watch.wanted && !BleLog.wanted && !GeoMark.wanted) {
+        if (!Watch.session && !Watch.wanted && !BleLog.wanted && !GeoMark.wanted && !Report.wanted) {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -111,18 +112,21 @@ class BackgroundSessionService : Service() {
         .setSmallIcon(R.drawable.ic_notification)
         .setContentTitle(getString(R.string.app_name))
         .setContentText(listOfNotNull(when (Watch.state) {
-            Watch.State.OFF -> if (Watch.session || !(BleLog.wanted || GeoMark.wanted)) R.string.background_session else null
+            Watch.State.OFF -> if (Watch.session || !(BleLog.wanted || GeoMark.wanted || Report.wanted)) R.string.background_session else null
             Watch.State.OK -> R.string.watch_ok
             Watch.State.NO_NETWORK -> R.string.watch_no_network
             Watch.State.NO_SERVER -> R.string.watch_no_server
             Watch.State.NO_ACCESS -> R.string.watch_no_access
-        }?.let { getString(it) }, if (BleLog.wanted) getString(R.string.ble_recording, BleLog.count) else null,
-            if (GeoMark.wanted) getString(R.string.geo_marking, GeoMark.minutes) else null).joinToString(" · "))
+        }?.let { getString(it) }, if (BleLog.recording) getString(R.string.ble_recording, BleLog.count) else null,
+            if (GeoMark.wanted) getString(R.string.geo_marking, GeoMark.minutes) else null,
+            if (Report.wanted) getString(R.string.report_giving, Report.period) else null).joinToString(" · "))
         .apply {
-            if (BleLog.wanted) addAction(0, getString(R.string.ble_stop), PendingIntent.getBroadcast(this@BackgroundSessionService, 3,
+            if (BleLog.recording) addAction(0, getString(R.string.ble_stop), PendingIntent.getBroadcast(this@BackgroundSessionService, 3,
                 Intent(this@BackgroundSessionService, BleStopReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             if (GeoMark.wanted) addAction(0, getString(R.string.geo_stop), PendingIntent.getBroadcast(this@BackgroundSessionService, 4,
                 Intent(this@BackgroundSessionService, GeoReceiver::class.java).setAction(GeoReceiver.ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            if (Report.wanted) addAction(0, getString(R.string.report_stop), PendingIntent.getBroadcast(this@BackgroundSessionService, 6,
+                Intent(this@BackgroundSessionService, ReportReceiver::class.java).setAction(ReportReceiver.ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
         .setContentIntent(packageManager.getLaunchIntentForPackage(packageName)?.let {
             PendingIntent.getActivity(this, 2, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -138,6 +142,7 @@ class BackgroundSessionService : Service() {
         Watch.stop()
         BleLog.stop()
         GeoMark.stop()
+        Report.stop()
         releaseWakeLock()
         super.onDestroy()
     }
