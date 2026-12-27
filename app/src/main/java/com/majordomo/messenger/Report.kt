@@ -119,6 +119,11 @@ object Report {
             .put("server", part("server_state")).put("mqtt", part("mqtt_state"))
     }
 
+    private fun to(b: JSONObject, more: String) = Mqtt.Broker(b.getString("host"), b.getInt("port"), b.optBoolean("tls"), b.optString("user"), b.optString("pass"), "mm_" + config.optString("device", "app").ifEmpty { "app" } + more)
+
+    /** The same broker for the "MQTT" chat. A client of its own name: the broker drops the one before with the same name. */
+    fun mqttBroker(name: String): Mqtt.Broker? = broker.takeIf { it.optString("host").isNotEmpty() }?.let { to(it, "_" + name + (System.nanoTime() / 1000 % 100000)) }
+
     private fun part(name: String) = config.optJSONObject(name) ?: JSONObject()
 
     private fun model() = clean(Build.MODEL ?: "").replace('/', '_').lowercase().ifEmpty { "phone" }
@@ -389,7 +394,7 @@ object Report {
         // the phone may fall asleep before the answer
         val lock = (context.getSystemService(Context.POWER_SERVICE) as PowerManager).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, context.packageName + ":Mqtt").apply { setReferenceCounted(false) }
         lock.acquire(40_000L)
-        val to = Mqtt.Broker(b.getString("host"), b.getInt("port"), b.optBoolean("tls"), b.optString("user"), b.optString("pass"), "mm_" + config.optString("device", "app").ifEmpty { "app" })
+        val to = to(b, "")
         Mqtt.send(to, rows.map { topic(b, it) to it.get("v").toString() }, b.optBoolean("retain")) { error ->
             main.post {
                 if (lock.isHeld) lock.release()

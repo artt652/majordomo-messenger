@@ -132,6 +132,8 @@ class MainActivity : Activity() {
     private val wifi by lazy { Wifi(applicationContext, ::sendWifi) }
     private var wifiWanted = false
     private var wifiAsked = false
+    private val mqttWatch by lazy { MqttWatch({ Report.init(applicationContext); Report.mqttBroker(it) }, ::sendMqtt) }
+    private var mqttWanted = false
     private val net by lazy { Net(applicationContext, ::sendNet) }
     private var netWanted = false
     private val cell by lazy { Cell(applicationContext, ::sendCell) }
@@ -1468,6 +1470,26 @@ class MainActivity : Activity() {
         sendGive(org.json.JSONObject().put("state", Report.state()))
     }
 
+    // The "MQTT" chat right from the phone, only while the chat is on the screen
+    private fun mqttOpen(raw: String) {
+        val json = try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return }
+        val was = mqttWanted
+        mqttWanted = json.optBoolean("on") && known(site.url ?: "")
+        val topics = json.optJSONArray("topics")?.let { a -> (0 until a.length()).map { a.optString(it) }.filter { it.isNotEmpty() } }.orEmpty().ifEmpty { listOf("#") }
+        if (mqttWanted) mqttWatch.open(topics) else if (was) mqttWatch.close()
+    }
+
+    private fun mqttDo(raw: String) {
+        if (!mqttWanted || !known(site.url ?: "")) return
+        mqttWatch.command(try { org.json.JSONObject(raw) } catch (_: org.json.JSONException) { return })
+    }
+
+    private fun sendMqtt(json: org.json.JSONObject) {
+        // both signs end a line in a script
+        val text = json.toString().replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        if (!isDestroyed && known(site.url ?: "")) site.evaluateJavascript("window.tmAppMqtt && window.tmAppMqtt($text)", null)
+    }
+
     private fun sendGive(json: org.json.JSONObject) {
         if (!isDestroyed && known(site.url ?: "")) site.evaluateJavascript("window.tmAppGive && window.tmAppGive($json)", null)
     }
@@ -1744,6 +1766,16 @@ class MainActivity : Activity() {
                 pendingAddress = if (launcher.visibility == View.VISIBLE) url else null
                 this.openSite(url)
             }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun mqttOpen(json: String) {
+            ui { mqttOpen(json) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun mqttDo(json: String) {
+            ui { mqttDo(json) }
         }
 
         @android.webkit.JavascriptInterface
@@ -3012,6 +3044,7 @@ class MainActivity : Activity() {
         ble.stopNow()
         wifiWanted = false
         wifi.stop()
+        if (mqttWanted) { mqttWanted = false; mqttWatch.close() }
         netWanted = false
         net.close()
         cellWanted = false

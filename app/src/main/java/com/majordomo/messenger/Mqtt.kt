@@ -20,14 +20,14 @@ object Mqtt {
 
     private const val TIMEOUT = 10_000
     private const val IDLE = 60L
-    private const val KEEP = 180 // seconds; more than the connection is ever silent
+    internal const val KEEP = 180 // seconds; more than the connection is ever silent
     private const val MAX = 100
 
     private val worker = Executors.newSingleThreadScheduledExecutor { Thread(it, "mqtt").apply { isDaemon = true } }
     private var link: Link? = null
     private var closing: ScheduledFuture<*>? = null
 
-    private class Link(val broker: Broker) {
+    internal class Link(val broker: Broker, private val limit: Int = 65536) {
         private val socket: Socket
         private val input: DataInputStream
         private var id = 0
@@ -54,8 +54,8 @@ object Mqtt {
                 body.text(broker.client)
                 if (broker.user.isNotEmpty()) { body.text(broker.user); if (broker.password.isNotEmpty()) body.text(broker.password) }
                 write(0x10, body.toByteArray())
-                val (type, answer) = read()
-                if (type != 2 || answer.size < 2) throw IOException("answer")
+                val (head, answer) = read()
+                if (head shr 4 != 2 || answer.size < 2) throw IOException("answer")
                 if (answer[1].toInt() != 0) throw Refused(answer[1].toInt())
             } catch (e: Exception) {
                 try { open.close() } catch (_: IOException) { }
@@ -63,10 +63,12 @@ object Mqtt {
             }
         }
 
+        fun silence(ms: Int) { socket.soTimeout = ms }
+
         private fun ByteArrayOutputStream.short(v: Int) { write(v shr 8); write(v and 255) }
         private fun ByteArrayOutputStream.text(s: String) { val b = s.toByteArray(); short(b.size); write(b) }
 
-        private fun write(head: Int, body: ByteArray) {
+        @Synchronized fun write(head: Int, body: ByteArray) {
             val out = ByteArrayOutputStream()
             out.write(head)
             var size = body.size
@@ -75,8 +77,9 @@ object Mqtt {
             socket.getOutputStream().apply { write(out.toByteArray()); flush() }
         }
 
-        private fun read(): Pair<Int, ByteArray> {
-            val type = input.readUnsignedByte() shr 4
+        /** The first byte (the type and the flags) and the rest of a packet. */
+        fun read(): Pair<Int, ByteArray> {
+            val head = input.readUnsignedByte()
             var size = 0
             var shift = 0
             while (true) {
@@ -86,8 +89,8 @@ object Mqtt {
                 shift += 7
                 if (shift > 21) throw IOException("size")
             }
-            if (size > 65536) throw IOException("size")
-            return type to ByteArray(size).also { input.readFully(it) }
+            if (size > limit) throw IOException("size")
+            return head to ByteArray(size).also { input.readFully(it) }
         }
 
         fun publish(messages: List<Pair<String, String>>, retain: Boolean) = messages.chunked(MAX).forEach { part ->
@@ -102,10 +105,35 @@ object Mqtt {
                 write(if (retain) 0x33 else 0x32, body.toByteArray())
             }
             while (wait.isNotEmpty()) {
-                val (type, body) = read()
-                if (type == 4 && body.size >= 2) wait.remove((body[0].toInt() and 255 shl 8) or (body[1].toInt() and 255))
+                val (head, body) = read()
+                if (head shr 4 == 4 && body.size >= 2) wait.remove((body[0].toInt() and 255 shl 8) or (body[1].toInt() and 255))
             }
         }
+
+        fun subscribe(topics: List<String>) = topics.forEach { topic ->
+            id = id % 65535 + 1
+            val body = ByteArrayOutputStream()
+            body.short(id)
+            body.text(topic)
+            body.write(0)
+            write(0x82, body.toByteArray())
+        }
+
+        private fun wait(type: Int) { while (read().first shr 4 != type) { } }
+
+        fun publish(topic: String, value: ByteArray, qos: Int, retain: Boolean) {
+            id = id % 65535 + 1
+            val body = ByteArrayOutputStream()
+            body.text(topic)
+            if (qos > 0) body.short(id)
+            body.write(value)
+            write(0x30 or (qos shl 1) or (if (retain) 1 else 0), body.toByteArray())
+            if (qos == 1) wait(4)
+            if (qos == 2) { wait(5); write(0x62, byteArrayOf((id shr 8).toByte(), id.toByte())); wait(7) }
+        }
+
+        /** The answer to a ping comes after everything sent before it has been taken. */
+        fun done() { write(0xC0, ByteArray(0)); wait(13) }
 
         fun close() {
             try { write(0xE0, ByteArray(0)) } catch (_: IOException) { }
@@ -117,9 +145,15 @@ object Mqtt {
     fun send(broker: Broker, messages: List<Pair<String, String>>, retain: Boolean, done: (String) -> Unit) {
         worker.execute {
             closing?.cancel(false)
-            done(try { attempt(broker, messages, retain); "" } catch (e: Refused) { if (e.code == 4 || e.code == 5) "login" else "refused" } catch (_: SSLException) { "tls" } catch (_: Exception) { "no_server" })
+            done(try { attempt(broker, messages, retain); "" } catch (e: Exception) { reason(e) })
             closing = worker.schedule({ drop() }, IDLE, TimeUnit.SECONDS)
         }
+    }
+
+    fun reason(e: Exception) = when {
+        e is Refused -> if (e.code == 4 || e.code == 5) "login" else "refused"
+        e is SSLException -> "tls"
+        else -> "no_server"
     }
 
     private fun attempt(broker: Broker, messages: List<Pair<String, String>>, retain: Boolean) {
