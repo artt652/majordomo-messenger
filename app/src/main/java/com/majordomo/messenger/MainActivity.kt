@@ -112,6 +112,8 @@ class MainActivity : Activity() {
     private var failedUrl: String? = null
     @Volatile private var copyWanted = false
     private var copyShown = false
+    private var copyCode = "" // version of the page code in the shown copy
+    private var serverBack = false // the server has answered while the copy was opening
     private var clearHistory = false
     private var started = false
     private var cover: LinearLayout? = null
@@ -262,6 +264,7 @@ class MainActivity : Activity() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
                 when {
                     copyWanted && request.isForMainFrame && request.method == "GET" -> PageCopy.response()
+                    copyWanted && request.method == "GET" -> PageCopy.part(request.url.toString())
                     request.url.path?.startsWith(Share.PATH) == true && known(request.url.toString()) -> Share.response(applicationContext, request.url)
                     else -> null
                 }
@@ -350,7 +353,10 @@ class MainActivity : Activity() {
             if (launcherState == null || launcher.restoreState(launcherState) == null) launcher.loadUrl(START_PAGE + "#wait")
             showSite()
             // the page is loaded anew: it has nothing to show yet
-            if (activeSiteUrl.startsWith("http")) showCover(getString(R.string.page_connecting), "", false)
+            if (activeSiteUrl.startsWith("http")) {
+                showCover(getString(R.string.page_connecting), "", false)
+                if (known(activeSiteUrl)) seek(activeSiteUrl) { }
+            }
             if (!savedInstanceState!!.getBoolean("showing_site", false)) showSettings()
         } else {
             val opened = openFromNotification(intent)
@@ -1078,13 +1084,37 @@ class MainActivity : Activity() {
         handler.removeCallbacks(retry)
         showSite()
         showCover(getString(R.string.page_connecting), "", false)
-        val id = ++opening
+        opening++
         if (!known(url)) { loadPage(url); return }
+        seek(url) { loadPage(url) }
+    }
+
+    /** Is the server there? The copy does not wait for the answer longer than [COPY_WAIT]; it catches up when the answer comes. */
+    private fun seek(url: String, found: () -> Unit) {
+        val id = opening
+        var copy = 0
+        if (PageCopy.has(url)) handler.postDelayed({
+            if (id == opening && covered && !opened && !isDestroyed) { openCopy(chatOf(url)); copy = opening }
+        }, if (PageCopy.noNetwork()) 0 else COPY_WAIT)
         PageCopy.reachable(url) { ok ->
-            if (id != opening || isDestroyed) return@reachable
-            if (ok) loadPage(url) else pageFailed(url, getString(R.string.page_no_connection), true)
+            if (isDestroyed) return@reachable
+            if (copy != 0 && copy == opening) {
+                if (ok && copyShown && !copyWanted) reconnect() else serverBack = ok
+            } else if (id == opening) {
+                if (ok) { found(); watchLoad(url) } else if (covered && !opened) pageFailed(url, getString(R.string.page_no_connection), true)
+            }
         }
     }
+
+    // The server takes connections but gives no page: the copy is shown meanwhile
+    private fun watchLoad(url: String) {
+        val id = opening
+        if (PageCopy.has(url)) handler.postDelayed({
+            if (id == opening && covered && !opened && failedUrl == null && !isDestroyed) { openCopy(chatOf(url)); serverBack = true }
+        }, PAGE_WAIT)
+    }
+
+    private fun chatOf(url: String): String? = Uri.parse(url).getQueryParameter("chat")
 
     private fun loadPage(url: String) {
         opening++
@@ -1101,6 +1131,8 @@ class MainActivity : Activity() {
         opening++
         copyWanted = true
         copyShown = false
+        copyCode = PageCopy.code
+        serverBack = false
         opened = false
         failedUrl = null
         clearHistory = true
@@ -1132,7 +1164,7 @@ class MainActivity : Activity() {
         }
         showCover(getString(R.string.page_connecting), "", false)
         if (network && !copyWanted && PageCopy.has(url)) {
-            openCopy(Uri.parse(url).getQueryParameter("chat"))
+            openCopy(chatOf(url))
             return
         }
         copyWanted = false
@@ -1159,7 +1191,7 @@ class MainActivity : Activity() {
                 if (finished) {
                     copyWanted = false
                     site.settings.cacheMode = WebSettings.LOAD_DEFAULT
-                    retryLater()
+                    if (serverBack) { serverBack = false; reconnect() } else retryLater()
                 }
                 return@evaluateJavascript
             }
@@ -1600,17 +1632,18 @@ class MainActivity : Activity() {
             val url = failedUrl ?: return
             PageCopy.reachable(url) { ok ->
                 if (id != opening || !covered || isDestroyed) return@reachable
-                if (ok) loadPage(url) else retryLater()
+                if (ok) { loadPage(url); watchLoad(url) } else retryLater()
             }
         }
     }
 
     // The scripts of the copy work on: get the news and the pictures that have not loaded.
-    // A new page only if a script is missing and no chat is open
+    // A new page only if a script is missing or the code of the page is new, and no chat is open
     private fun catchUp() {
+        val old = copyCode != PageCopy.code
         site.evaluateJavascript(
             "(function(){var app=document.getElementById('tg_app');" +
-                "if(window.${PageCopy.MARK}Broken&&!(app&&app.classList.contains('tg-open'))&&!document.querySelector('.tg-show'))return true;" +
+                "if((window.${PageCopy.MARK}Broken||$old)&&!(app&&app.classList.contains('tg-open'))&&!document.querySelector('.tg-show'))return true;" +
                 "document.querySelectorAll('img').forEach(function(i){if(i.complete&&!i.naturalWidth&&i.getAttribute('src'))i.src=i.src});" +
                 "if(window.tmRefresh)tmRefresh();return false})()"
         ) { reload -> if (reload == "true" && !isDestroyed) loadPage(address.ifEmpty { Watch.url }) }
@@ -2666,6 +2699,8 @@ class MainActivity : Activity() {
         private const val START_PAGE = "file:///android_asset/index.html"
         private const val RETRY_DELAY = 10_000L
         private const val REVEAL_LIMIT = 3_000L
+        private const val COPY_WAIT = 400L
+        private const val PAGE_WAIT = 4_000L
         private const val COPY_DELAY = 3_000L
         const val MAX_UPLOAD_PHOTO_BYTES = 1_800_000L
         // Matches the current MajorDoMo media page's 50 MiB file/video limit.
