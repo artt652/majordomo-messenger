@@ -20,8 +20,9 @@ import javax.net.ssl.SSLSocketFactory
 /**
  * One connection that is read until enough has come or until it goes silent: some filters let the first 16-24 KB through
  * and drop everything after them. Small pages are asked again over the same connection, the data of all answers is counted.
+ * With [from] only 8 KB beginning there are asked: they come if the server is well and only long connections are cut.
  */
-class Stall(private val url: URL, private val host: String, private val quiet: Int = 10_000, private val enough: Long = 131_072) {
+class Stall(private val url: URL, private val host: String, private val quiet: Int = 10_000, private val enough: Long = 131_072, private val from: Long = -1) {
     @Volatile private var socket: Socket? = null
     @Volatile private var closed = false
     private var got = 0L
@@ -58,11 +59,11 @@ class Stall(private val url: URL, private val host: String, private val quiet: I
                     var more = true
                     while (more && got < enough && requests < 100) {
                         wire.getOutputStream().apply {
-                            write("GET $file HTTP/1.1\r\nHost: $name\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n".toByteArray())
+                            write("GET $file HTTP/1.1\r\nHost: $name\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n${if (from < 0) "" else "Range: bytes=$from-${from + 8191}\r\n"}\r\n".toByteArray())
                             flush()
                         }
                         requests++
-                        more = answer(input, result, follow && requests == 1, start)
+                        more = answer(input, result, follow && requests == 1, start) && from < 0
                     }
                     end = if (got >= enough || requests >= 100) "enough" else "over"
                 }
@@ -117,6 +118,8 @@ class Stall(private val url: URL, private val host: String, private val quiet: I
         if (!result.has("status")) result.put("status", code).put("server", headers["server"] ?: "")
         val close = headers["connection"].equals("close", true) || status.startsWith("HTTP/1.0")
         val length = headers["content-length"]?.toLongOrNull()
+        if (length != null && !result.has("length")) result.put("length", length)
+        if (from >= 0 && code != 206) return false // the server gives no parts
         when {
             code == 204 || code == 304 -> { }
             headers["transfer-encoding"]?.contains("chunked", true) == true -> while (true) {

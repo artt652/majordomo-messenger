@@ -115,7 +115,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             }
         } catch (_: Exception) { }
         val here = try { lan() } catch (_: Exception) { null }
-        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL).put("smart", 1).put("stall", 1))
+        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL).put("smart", 1).put("stall", 2))
     }
 
     /** The addresses by which the internet sees the phone: outside services are asked. */
@@ -518,7 +518,12 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             var size = 0L
             (if (code >= 400) c.errorStream else c.inputStream)?.use { input ->
                 val buffer = ByteArray(8192)
-                while (!job.stopped && size < 1_048_576) { val n = input.read(buffer); if (n < 0) break; size += n }
+                try {
+                    while (!job.stopped && size < 1_048_576) { val n = input.read(buffer); if (n < 0) break; size += n }
+                } catch (e: java.io.IOException) {
+                    line(job, JSONObject().put("size", size).put("total", ms(start)).put("broken", true))
+                    throw e
+                }
             }
             line(job, JSONObject().put("size", size).put("total", ms(start)))
         } finally { c.disconnect() }
@@ -531,6 +536,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
         var moved = 0
         var list = addresses(name)
         var n = 0
+        var first: JSONObject? = null
         while (n < list.size * 2 && !job.stopped) {
             val address = list[n / 2]
             val flow = Stall(url, name)
@@ -547,8 +553,27 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             }
             line(job, result.put("attempt", n % 2 + 1).put("at", text(address)))
             // it did not even connect: once more is of no use
-            n += if (n % 2 == 0 && result.optString("stage") == "connect") 2 else 1
+            if (n % 2 == 0 && result.optString("stage") != "connect") { first = result; n++; continue }
+            val broken = listOfNotNull(first, result).filter { it.optString("finish") in listOf("stall", "reset", "cut") }
+            if (broken.size == 2 && !job.stopped) part(job, url, name, address, broken)
+            line(job, JSONObject().put("judge", text(address)))
+            first = null
+            n = n / 2 * 2 + 2
         }
+    }
+
+    /** The control: 8 KB from behind the place where the stream broke, over a new connection. */
+    private fun part(job: Job, url: URL, name: String, address: InetAddress, broken: List<JSONObject>) {
+        val length = broken.maxOf { it.optLong("length", -1) }
+        val got = broken.maxOf { it.optLong("bytes") }
+        val from = when {
+            length < 0 || length >= 73_728 -> 65_536L
+            length - got >= 2048 -> maxOf(got, length - 8192)
+            else -> return
+        }
+        val flow = Stall(url, name, from = from)
+        job.flow = flow
+        if (!job.stopped) line(job, flow.check(address, false).put("part", from))
     }
 
     private fun parse(raw: String): URL {
