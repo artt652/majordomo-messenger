@@ -46,7 +46,8 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
     class Job(val id: String) {
         @Volatile var stopped = false
         @Volatile var process: Process? = null
-        fun stop() { stopped = true; process?.destroy() }
+        @Volatile var flow: Stall? = null
+        fun stop() { stopped = true; process?.destroy(); flow?.close() }
     }
 
     private fun answer(json: JSONObject) { main.post { send(json) } }
@@ -114,7 +115,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             }
         } catch (_: Exception) { }
         val here = try { lan() } catch (_: Exception) { null }
-        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL).put("smart", 1))
+        answer(JSONObject().put("faces", list).put("lan", here?.json() ?: JSONObject.NULL).put("smart", 1).put("stall", 1))
     }
 
     /** The addresses by which the internet sees the phone: outside services are asked. */
@@ -422,6 +423,7 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
                 "dns" -> dns(job, host, json.optString("type", "A"), json.optString("server"))
                 "http" -> http(job, json.optString("host"))
                 "tls" -> tls(job, host, json.optInt("port", 443))
+                "stall" -> stall(job, json.optString("host"))
             }
         }
     }
@@ -521,6 +523,42 @@ class Net(private val context: Context, private val send: (JSONObject) -> Unit) 
             line(job, JSONObject().put("size", size).put("total", ms(start)))
         } finally { c.disconnect() }
     }
+
+    /** Does a stream freeze after the first kilobytes: every address of the site twice, each time over a new connection. */
+    private fun stall(job: Job, raw: String) {
+        var url = parse(raw)
+        var name = host(url.host)
+        var moved = 0
+        var list = addresses(name)
+        var n = 0
+        while (n < list.size * 2 && !job.stopped) {
+            val address = list[n / 2]
+            val flow = Stall(url, name)
+            job.flow = flow
+            if (job.stopped) return
+            if (n % 2 == 0) line(job, JSONObject().put("check", text(address)))
+            val result = try { flow.check(address, n == 0 && moved < 4) } catch (e: Stall.Moved) {
+                url = parse(URL(url, e.to).toString())
+                name = host(url.host)
+                list = addresses(name)
+                moved++
+                line(job, JSONObject().put("moved", url.toString()))
+                continue
+            }
+            line(job, result.put("attempt", n % 2 + 1).put("at", text(address)))
+            // it did not even connect: once more is of no use
+            n += if (n % 2 == 0 && result.optString("stage") == "connect") 2 else 1
+        }
+    }
+
+    private fun parse(raw: String): URL {
+        val text = raw.trim()
+        val url = URL(if (text.contains("://")) text else "https://$text")
+        require(url.protocol == "http" || url.protocol == "https") { "url" }
+        return url
+    }
+
+    private fun addresses(name: String): List<InetAddress> = InetAddress.getAllByName(name.trim('[', ']')).toList().let { all -> all.filter { it is Inet4Address }.take(2) + all.filter { it is Inet6Address }.take(1) }
 
     private fun tls(job: Job, host: String, port: Int) {
         val address = InetAddress.getByName(host)
