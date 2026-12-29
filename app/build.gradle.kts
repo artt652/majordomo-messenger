@@ -10,8 +10,8 @@ android {
         applicationId = "com.majordomo.messenger"
         minSdk = 23
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.24.0"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toInt() ?: 28
+        versionName = System.getenv("APP_VERSION_NAME") ?: "v.dev"
     }
 
     signingConfigs {
