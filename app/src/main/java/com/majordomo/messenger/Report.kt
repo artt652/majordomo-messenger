@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Calendar
 
 /**
  * Readings of the tools (Bluetooth sensors, pinned Wi-Fi networks and network devices, mobile network, the phone itself) for MajorDoMo and an MQTT broker.
@@ -83,7 +84,7 @@ object Report {
     /** Android gives the network and the cells in the background only to a service that uses the location. */
     val located: Boolean get() = works("wifi") || works("cell") || (Build.VERSION.SDK_INT < 31 && listens)
 
-    /** From the page: {minutes, back, server, mqtt: [tools], names: {"tool/key": {n, e}}, device, sensors: {mac: key}, people: [{name, w}],
+    /** From the page: {minutes, back, server, mqtt: [tools], names: {"tool/key": {n, e}}, device, sensors: {mac: key}, people: [{name, w}, with sex, born, height if the body composition is to be given],
      *  wifi: [{bssid, ssid}], net: {"192.168.1.0/24": [{id: MAC or IP, ip}]}, sure: [networks that the server knows as its own]} */
     fun configure(json: JSONObject) {
         listOf("minutes", "back", "server", "mqtt", "names", "device", "sensors", "people", "wifi", "net", "sure").forEach { if (json.has(it)) config.put(it, json.get(it)) }
@@ -115,7 +116,7 @@ object Report {
         val b = broker
         val shown = JSONObject().put("host", b.optString("host")).put("port", b.optInt("port", 1883)).put("tls", b.optBoolean("tls")).put("user", b.optString("user")).put("retain", b.optBoolean("retain", true))
             .put("prefix", b.optString("prefix", PREFIX)).put("name", b.optString("name", model())).put("has_pass", b.optString("pass").isNotEmpty())
-        return JSONObject().put("broker", shown).put("minutes", minutes).put("periods", JSONArray(PERIODS)).put("stopped", config.optBoolean("stopped")).put("pins", 1)
+        return JSONObject().put("broker", shown).put("minutes", minutes).put("periods", JSONArray(PERIODS)).put("stopped", config.optBoolean("stopped")).put("pins", 1).put("body", 1)
             .put("server", part("server_state")).put("mqtt", part("mqtt_state"))
     }
 
@@ -358,7 +359,14 @@ object Report {
                 heard[key] = value to now
                 if (value is Int && value != old || k.startsWith("weight") && value != old) quick(row(key, value))
             }
-            if (k.startsWith("weight") && (scale || value != old)) person(if (k == "weight_lb") v * 0.45359237 else v)?.let { quick(row("bluetooth/$mac/weight/$it", if (k == "weight_lb") v * 0.45359237 else v)) }
+            if (k.startsWith("weight") && (scale || value != old)) {
+                val kg = if (k == "weight_lb") v * 0.45359237 else v
+                person(kg)?.let { who ->
+                    val name = who.optString("name")
+                    quick(row("bluetooth/$mac/weight/$name", kg))
+                    body(who, kg, reading.values["impedance"]).forEach { (kind, b) -> quick(row("bluetooth/$mac/$kind/$name", b)) }
+                }
+            }
         }
     }
 
@@ -369,13 +377,20 @@ object Report {
     }
 
     /** Whose weight it is, by the rule of the page: the closest last weight, 8% at most. */
-    private fun person(kg: Double): String? {
+    private fun person(kg: Double): JSONObject? {
         val list = config.optJSONArray("people") ?: return null
         val people = (0 until list.length()).map { list.getJSONObject(it) }
         val found = people.filter { it.optDouble("w", 0.0) > 0 && Math.abs(it.getDouble("w") - kg) / it.getDouble("w") <= 0.08 }.minByOrNull { Math.abs(it.getDouble("w") - kg) / it.getDouble("w") }
             ?: people.firstOrNull { it.optDouble("w", 0.0) <= 0 } ?: return null
         found.put("w", kg)
-        return found.optString("name").ifEmpty { null }
+        return found.takeIf { it.optString("name").isNotEmpty() }
+    }
+
+    /** The page tells sex, year and height only if its owner lets the body composition out. */
+    internal fun body(who: JSONObject, kg: Double, ohm: Double?): Map<String, Double> {
+        if (!who.has("born") || !who.has("height")) return emptyMap()
+        val body = Body.of(who.optString("sex") == "m", Calendar.getInstance().get(Calendar.YEAR) - who.optInt("born"), who.optInt("height"), kg, ohm)
+        return (if (body.isNotEmpty() && ohm != null && ohm > 0) body + ("impedance" to ohm) else body).mapValues { (k, v) -> Body.round(k, v) }
     }
 
     private fun deliver(rows: List<JSONObject>) {
