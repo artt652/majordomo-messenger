@@ -5,7 +5,7 @@ import java.nio.ByteOrder
 
 /**
  * Bluetooth sensors decoded without the page, for Report. The same formats and names of values as tmBleDecode() of the page has:
- * BTHome, ATC and pvvx, Xiaomi MiBeacon, Mi Scale. A new format is added to both.
+ * BTHome, ATC and pvvx, Xiaomi MiBeacon, Qingping, Mi Scale. A new format is added to both.
  */
 object BleDecoder {
     /** [stamp] - scales: tells one weighing from another. */
@@ -138,6 +138,26 @@ object BleDecoder {
         return values
     }
 
+    /** Flags, a model, an address, then records: a type, a length, a value. */
+    private fun qingping(b: ByteArray): Map<String, Double> {
+        val values = LinkedHashMap<String, Double>()
+        var at = 8
+        while (at + 2 <= b.size) {
+            val size = b.at(at + 1)
+            val d = at + 2
+            if (d + size > b.size) break
+            when (b.at(at) to size) {
+                0x01 to 4 -> { values["temperature"] = b.number(d, 2, true) / 10; values["humidity"] = b.number(d + 2, 2) / 10 }
+                0x02 to 1 -> values["battery"] = b.number(d, 1)
+                0x07 to 2 -> values["pressure"] = b.number(d, 2) / 10
+                0x12 to 4 -> { values["pm25"] = b.number(d, 2); values["pm10"] = b.number(d + 2, 2) }
+                0x13 to 2 -> values["co2"] = b.number(d, 2)
+            }
+            at = d + size
+        }
+        return values
+    }
+
     private fun one(uuid: String, b: ByteArray, mac: ByteArray, key: String): Reading? {
         fun values(vararg pairs: Pair<String, Double>) = Reading(mapOf(*pairs))
         return when {
@@ -157,6 +177,7 @@ object BleDecoder {
             uuid == "181c" -> Reading(bthome(b, true))
             uuid == "181e" && b.size > 10 -> open(key, mac + byteArrayOf(0x1e, 0x18) + b.part(b.size - 8, b.size - 4), byteArrayOf(0x11), b.part(0, b.size - 8), b.part(b.size - 4))?.let { Reading(bthome(it, true)) }
             uuid == "fe95" -> Reading(beacon(b, mac, key))
+            uuid == "fdcd" -> Reading(qingping(b))
             else -> null
         }?.takeIf { it.values.isNotEmpty() }
     }
