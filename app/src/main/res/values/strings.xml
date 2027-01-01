@@ -62,4 +62,27 @@
     <string name="share_not_ready">Чтобы делиться в чаты, обновите «Сообщения» на сервере и войдите по своему ключу</string>
     <string name="share_loading">Загружаю файлы…</string>
     <string name="share_not_loaded">Не удалось загрузить файл с сервера</string>
+    <string name="update_title">Обновление приложения</string>
+    <string name="update_version">Установлена %s</string>
+    <string name="update_checking">Проверяю…</string>
+    <string name="update_checked">Новых версий нет, проверено: %s</string>
+    <string name="update_latest">Установлена последняя версия</string>
+    <string name="update_found">Есть новая версия %s</string>
+    <string name="update_loading">Загружаю: %d%%</string>
+    <string name="update_ready">Версия %s загружена и проверена</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_load">Скачать обновление</string>
+    <string name="update_stop">Остановить загрузку</string>
+    <string name="update_install">Установить</string>
+    <string name="update_news">Что нового</string>
+    <string name="update_auto">Проверять раз в сутки, когда приложение открыто. Загрузка и установка — только по кнопке</string>
+    <string name="update_tap">Нажмите, чтобы открыть настройки приложения</string>
+    <string name="update_allow">Разрешите установку из этого приложения и вернитесь назад</string>
+    <string name="update_no_installer">На устройстве нет установщика приложений</string>
+    <string name="update_no_connection">Нет связи с GitHub. Проверьте интернет и попробуйте снова</string>
+    <string name="update_limit">GitHub временно ограничил запросы с вашего адреса. Попробуйте через час</string>
+    <string name="update_no_file">В последнем релизе нет подходящего файла</string>
+    <string name="update_damaged">Файл загрузился с ошибкой. Скачайте ещё раз</string>
+    <string name="update_older">Этот файл старше установленной версии, Android его не поставит</string>
+    <string name="update_other_key">Установленная сборка подписана другим ключом. Удалите её и установите новую из релизов на GitHub: настройки и данные приложения сотрутся</string>
 </resources>

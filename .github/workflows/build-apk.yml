@@ -80,8 +80,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # the app compares this code with its own; Android installs only a greater one
+          echo "versionCode: $APP_VERSION_CODE" > notes.txt
           if gh release view "$APP_VERSION_NAME" >/dev/null 2>&1; then
             gh release upload "$APP_VERSION_NAME" dist/*.apk --clobber
           else
-            gh release create "$APP_VERSION_NAME" dist/*.apk --target "$GITHUB_SHA" --title "$APP_VERSION_NAME" --generate-notes
+            gh release create "$APP_VERSION_NAME" dist/*.apk --target "$GITHUB_SHA" --title "$APP_VERSION_NAME" --notes-file notes.txt --generate-notes
           fi

@@ -192,6 +192,8 @@ class MainActivity : Activity() {
             if (UnreadNotifications.live) Push.connect() // the address and the key are known for certain now
         }
         Push.onState = { showWatch() }
+        Update.init(this)
+        Update.onChange = { showUpdate() }
 
         root = FrameLayout(this)
         // Keep the system bars clear of the WebView. Soft-keyboard resizing is
@@ -1041,6 +1043,55 @@ class MainActivity : Activity() {
             .put("battery", if (limited) getString(R.string.watch_battery) else "")
     }
 
+    private fun showUpdate() = launcher.evaluateJavascript("window.majordomoUpdate && window.majordomoUpdate()", null)
+
+    private fun updateSettings(): org.json.JSONObject {
+        val found = Update.release
+        val status = when {
+            Update.error != 0 -> getString(Update.error)
+            Update.state == Update.State.CHECKING -> getString(R.string.update_checking)
+            Update.state == Update.State.LOADING -> getString(R.string.update_loading, Update.percent)
+            found != null && Update.state == Update.State.READY -> getString(R.string.update_ready, found.version)
+            found != null -> getString(R.string.update_found, found.version) + if (found.size > 0) ", " + android.text.format.Formatter.formatShortFileSize(this, found.size) else ""
+            Update.state == Update.State.LATEST -> getString(R.string.update_latest)
+            Update.checked > 0 -> getString(R.string.update_checked, android.text.format.DateUtils.getRelativeTimeSpanString(Update.checked))
+            else -> ""
+        }
+        val (action, button) = when {
+            Update.state == Update.State.CHECKING -> "" to 0
+            Update.state == Update.State.LOADING -> "stop" to R.string.update_stop
+            found != null && Update.state == Update.State.READY -> "install" to R.string.update_install
+            found != null -> "load" to R.string.update_load
+            else -> "check" to R.string.update_check
+        }
+        return org.json.JSONObject().put("title", getString(R.string.update_title)).put("version", getString(R.string.update_version, Update.version)).put("status", status)
+            .put("action", action).put("button", if (button == 0) "" else getString(button)).put("news", if (found != null) getString(R.string.update_news) else "")
+            .put("auto", Update.auto).put("autoTitle", getString(R.string.update_auto))
+    }
+
+    private fun installUpdate() {
+        try {
+            if (!Update.install(this) && Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+                Update.installWanted = true
+                android.widget.Toast.makeText(this, R.string.update_allow, android.widget.Toast.LENGTH_LONG).show()
+            }
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, R.string.update_no_installer, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun updateDo(action: String) {
+        when (action) {
+            "check" -> Update.check(true)
+            "load" -> Update.load()
+            "stop" -> Update.stop()
+            "install" -> installUpdate()
+            "auto" -> { Update.auto = true; Update.checkSometimes() }
+            "manual" -> Update.auto = false
+            "news" -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Update.page()))) } catch (_: Exception) {}
+        }
+    }
+
     private fun showWatch() = launcher.evaluateJavascript("window.majordomoWatch && window.majordomoWatch()", null)
 
     private fun chooseWatch(mode: Watch.Mode) {
@@ -1716,6 +1767,7 @@ class MainActivity : Activity() {
         launcher.visibility = View.VISIBLE
         fillSettings()
         showWatch()
+        showUpdate()
     }
 
     private fun closeSettingsPage() {
@@ -1784,6 +1836,15 @@ class MainActivity : Activity() {
         fun setWatch(mode: String) {
             val value = Watch.Mode.values().firstOrNull { it.name == mode } ?: return
             ui { if (launcher.visibility == View.VISIBLE) chooseWatch(value) }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun update(): String = (owner?.updateSettings() ?: org.json.JSONObject()).toString()
+
+        // only from the settings of the app, not from a site
+        @android.webkit.JavascriptInterface
+        fun updateDo(action: String) {
+            ui { if (launcher.visibility == View.VISIBLE) updateDo(action) }
         }
 
         @android.webkit.JavascriptInterface
@@ -2694,7 +2755,7 @@ class MainActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 
 
-    private companion object {
+    companion object {
         const val ACTION_SETTINGS = "com.majordomo.messenger.SETTINGS"
         private const val START_PAGE = "file:///android_asset/index.html"
         private const val RETRY_DELAY = 10_000L
@@ -3034,6 +3095,7 @@ class MainActivity : Activity() {
         Report.init(this)
         Report.foreground = true
         if (copyShown || (covered && failedUrl != null)) reconnect()
+        Update.checkSometimes()
     }
 
     override fun onStop() {
@@ -3071,6 +3133,11 @@ class MainActivity : Activity() {
         // started by a restart of the phone the service had no right to the position, with the app on the screen it has
         if (GeoMark.wanted) BackgroundSessionService.update(this)
         showWatch()
+        // back from the settings where installing is allowed
+        if (Update.installWanted) {
+            Update.installWanted = false
+            if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) installUpdate()
+        }
         if (::site.isInitialized && site.visibility == View.VISIBLE) {
             site.onResume()
             site.resumeTimers()
@@ -3109,6 +3176,7 @@ class MainActivity : Activity() {
         if (::page.isInitialized) {
             if (UnreadNotifications.page === page.command) {
                 Push.onState = null
+                Update.onChange = null
                 // swiped away or recreated while the page plays: it goes on
                 if (page.playing && opened && !covered && !copyShown) page.keep()
                 else {

@@ -35,8 +35,9 @@ button:active{opacity:.8}
 .diagnostics-option{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;font-weight:500;color:var(--muted);line-height:1.4}
 .watch-mode{align-items:flex-start;margin-top:10px}
 .watch-mode b{color:var(--ink);font-size:14px}
-#watch-status{font-size:13px;line-height:1.4;color:var(--blue);margin-top:10px}
-#watch-status:empty{display:none}
+#update-version{font-size:13px;color:var(--muted)}
+#watch-status,#update-status{font-size:13px;line-height:1.4;color:var(--blue);margin-top:10px}
+#watch-status:empty,#update-status:empty{display:none}
 .diagnostics-option input{flex:0 0 auto;width:18px;height:18px;margin:0;accent-color:var(--blue)}
 @media (prefers-color-scheme: dark){.scan-qr{border-color:#454b57;color:#61dafb;background:#20232a}}
 .footer{text-align:center;color:#9095a5;font-size:11px;margin-top:20px}
@@ -81,6 +82,14 @@ button:active{opacity:.8}
     <div id="watch-status" role="status"></div>
    </div>
    <button id="watch-battery" class="scan-qr" type="button" hidden></button>
+   <div id="update-row" hidden>
+    <div class="section-title" id="update-title"></div>
+    <div id="update-version"></div>
+    <div id="update-status" role="status"></div>
+    <button id="update-do" class="scan-qr" type="button" hidden></button>
+    <button id="update-news" class="scan-qr" type="button" hidden></button>
+    <label class="diagnostics-option" for="update-auto"><input id="update-auto" type="checkbox"><span id="update-auto-title"></span></label>
+   </div>
    <label class="diagnostics-option" for="media-diagnostics">
     <input id="media-diagnostics" type="checkbox">
     <span>Включить диагностику камеры и микрофона</span>
@@ -178,6 +187,26 @@ button:active{opacity:.8}
  };
  battery.addEventListener('click',()=>MajordomoApp.allowBackground());
  window.majordomoWatch();
+ // New versions of the app: the state and the texts come from the app
+ const updateDo=document.getElementById('update-do'), updateNews=document.getElementById('update-news'), updateAuto=document.getElementById('update-auto');
+ let updateAction='';
+ window.majordomoUpdate=function(){
+  if(!window.MajordomoApp||typeof MajordomoApp.update!=='function')return;
+  const s=JSON.parse(MajordomoApp.update());
+  if(!s.title)return;
+  document.getElementById('update-row').hidden=false;
+  document.getElementById('update-title').textContent=s.title;
+  document.getElementById('update-version').textContent=s.version;
+  document.getElementById('update-status').textContent=s.status;
+  document.getElementById('update-auto-title').textContent=s.autoTitle;
+  updateAction=s.action;updateDo.textContent=s.button;updateDo.hidden=!s.button;
+  updateNews.textContent=s.news;updateNews.hidden=!s.news;
+  updateAuto.checked=s.auto;
+ };
+ updateDo.addEventListener('click',()=>MajordomoApp.updateDo(updateAction));
+ updateNews.addEventListener('click',()=>MajordomoApp.updateDo('news'));
+ updateAuto.addEventListener('change',()=>MajordomoApp.updateDo(updateAuto.checked?'auto':'manual'));
+ window.majordomoUpdate();
  renderRecent();
  // Automatically reopen the last-used server when the app starts.
  const savedAddress=readRecent()[0];
