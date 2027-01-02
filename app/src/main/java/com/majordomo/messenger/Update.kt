@@ -36,8 +36,8 @@ object Update {
     private const val FILES = "https://github.com/artt652/majordomo-messenger/releases/download/"
     private const val PAGE = "https://github.com/artt652/majordomo-messenger/releases/tag/"
     private const val CHANNEL = "majordomo_new_versions"
-    private const val NOTIFICATION = 7301
-    const val NOTIFICATION_LOADING = 7302
+    private const val NOTIFICATION = 7411
+    const val NOTIFICATION_LOADING = 7412
     private const val DAY = 24L * 60 * 60 * 1000
     private const val HOUR = 60L * 60 * 1000
     private const val MAX_SIZE = 200_000_000L
@@ -321,7 +321,7 @@ object Update {
         val builder = builder()
         when {
             state == State.READY -> builder.setContentTitle(context.getString(R.string.update_ready, what.version)).setContentText(context.getString(R.string.update_tap_install))
-                .setContentIntent(activity(MainActivity.ACTION_INSTALL)).setSilent(true)
+                .setContentIntent(activity(MainActivity.ACTION_INSTALL)).setSilent(true).setAutoCancel(false) // until it is installed
                 .addAction(0, context.getString(R.string.update_install), activity(MainActivity.ACTION_INSTALL)).addAction(news())
             state == State.FAILED -> builder.setContentTitle(context.getString(R.string.update_failed, what.version)).setContentText(context.getString(error))
                 .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(error)))

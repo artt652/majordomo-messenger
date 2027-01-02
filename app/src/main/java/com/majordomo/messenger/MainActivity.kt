@@ -1071,9 +1071,11 @@ class MainActivity : Activity() {
             .put("auto", Update.auto).put("autoTitle", getString(R.string.update_auto))
     }
 
-    // the button of the notification; not when the app is opened from the list of recent ones with the old intent
+    // the button of the notification; not when the app is opened from the list of recent ones with the old intent.
+    // Done in onResume, which comes next and would take the page of the permission for a return from it
+    private var installAsked = false
     private fun installFromNotification(intent: Intent) {
-        if (intent.action == ACTION_INSTALL && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) installUpdate()
+        if (intent.action == ACTION_INSTALL && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) installAsked = true
     }
 
     private fun installUpdate() {
@@ -3142,7 +3144,11 @@ class MainActivity : Activity() {
         if (GeoMark.wanted) BackgroundSessionService.update(this)
         showWatch()
         // back from the settings where installing is allowed
-        if (Update.installWanted) {
+        if (installAsked) {
+            installAsked = false
+            Update.installWanted = false
+            installUpdate()
+        } else if (Update.installWanted) {
             Update.installWanted = false
             if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) installUpdate()
         }
