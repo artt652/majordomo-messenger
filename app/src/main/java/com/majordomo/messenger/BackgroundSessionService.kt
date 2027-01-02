@@ -62,9 +62,16 @@ class BackgroundSessionService : Service() {
         wakeLock = null
     }
 
+    private val hourly = android.os.Handler(android.os.Looper.getMainLooper())
+    private val checkUpdate = object : Runnable {
+        override fun run() { Update.checkSometimes(); hourly.postDelayed(this, 3_600_000) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         alive = true
+        Update.init(this)
+        hourly.postDelayed(checkUpdate, 60_000)
         Watch.init(this)
         BleLog.init(this)
         GeoMark.init(this)
@@ -141,6 +148,7 @@ class BackgroundSessionService : Service() {
         .build()
 
     override fun onDestroy() {
+        hourly.removeCallbacks(checkUpdate)
         alive = false
         Watch.onState = null
         Watch.stop()

@@ -369,6 +369,7 @@ class MainActivity : Activity() {
             }
             if (intent.action == ACTION_SETTINGS && address.isNotEmpty()) showSettings()
         }
+        if (savedInstanceState == null) installFromNotification(intent)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -987,6 +988,7 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         when (intent.action) {
             ACTION_SETTINGS -> showSettings()
+            ACTION_INSTALL -> installFromNotification(intent)
             Share.ACTION -> {
                 if (known(site.url ?: "") || covered) showSite()
                 else if (address.isNotEmpty()) openSite(address)
@@ -1069,6 +1071,11 @@ class MainActivity : Activity() {
             .put("auto", Update.auto).put("autoTitle", getString(R.string.update_auto))
     }
 
+    // the button of the notification; not when the app is opened from the list of recent ones with the old intent
+    private fun installFromNotification(intent: Intent) {
+        if (intent.action == ACTION_INSTALL && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) installUpdate()
+    }
+
     private fun installUpdate() {
         try {
             if (!Update.install(this) && Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
@@ -1086,7 +1093,7 @@ class MainActivity : Activity() {
             "load" -> Update.load()
             "stop" -> Update.stop()
             "install" -> installUpdate()
-            "auto" -> { Update.auto = true; Update.checkSometimes() }
+            "auto" -> { Update.auto = true; requestNotifications(0); Update.checkSometimes() }
             "manual" -> Update.auto = false
             "news" -> try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Update.page()))) } catch (_: Exception) {}
         }
@@ -2757,6 +2764,7 @@ class MainActivity : Activity() {
 
     companion object {
         const val ACTION_SETTINGS = "com.majordomo.messenger.SETTINGS"
+        const val ACTION_INSTALL = "com.majordomo.messenger.INSTALL_UPDATE"
         private const val START_PAGE = "file:///android_asset/index.html"
         private const val RETRY_DELAY = 10_000L
         private const val REVEAL_LIMIT = 3_000L

@@ -75,8 +75,14 @@
     <string name="update_stop">Остановить загрузку</string>
     <string name="update_install">Установить</string>
     <string name="update_news">Что нового</string>
-    <string name="update_auto">Проверять раз в сутки, когда приложение открыто. Загрузка и установка — только по кнопке</string>
-    <string name="update_tap">Нажмите, чтобы открыть настройки приложения</string>
+    <string name="update_auto">Проверять раз в сутки и сообщать в уведомлении. Загрузка и установка — только по кнопке</string>
+    <string name="update_now">Сейчас %s</string>
+    <string name="update_tap_install">Нажмите, чтобы установить</string>
+    <string name="update_loading_version">Загружаю версию %s</string>
+    <string name="update_failed">Версия %s не загрузилась</string>
+    <string name="update_load_short">Скачать</string>
+    <string name="update_stop_short">Остановить</string>
+    <string name="update_again">Повторить</string>
     <string name="update_allow">Разрешите установку из этого приложения и вернитесь назад</string>
     <string name="update_no_installer">На устройстве нет установщика приложений</string>
     <string name="update_no_connection">Нет связи с GitHub. Проверьте интернет и попробуйте снова</string>

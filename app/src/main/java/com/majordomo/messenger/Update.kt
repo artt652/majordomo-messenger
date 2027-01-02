@@ -1,5 +1,6 @@
 package com.majordomo.messenger
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import okhttp3.OkHttpClient
@@ -33,8 +35,9 @@ object Update {
     private const val API = "https://api.github.com/repos/artt652/majordomo-messenger/releases/latest"
     private const val FILES = "https://github.com/artt652/majordomo-messenger/releases/download/"
     private const val PAGE = "https://github.com/artt652/majordomo-messenger/releases/tag/"
-    private const val CHANNEL = "majordomo_updates"
+    private const val CHANNEL = "majordomo_new_versions"
     private const val NOTIFICATION = 7301
+    const val NOTIFICATION_LOADING = 7302
     private const val DAY = 24L * 60 * 60 * 1000
     private const val HOUR = 60L * 60 * 1000
     private const val MAX_SIZE = 200_000_000L
@@ -82,10 +85,11 @@ object Update {
         } else {
             folder().deleteRecursively()
             prefs.edit().remove("version").apply()
+            NotificationManagerCompat.from(this.context).cancel(NOTIFICATION) // installed
         }
     }
 
-    /** When the app is opened: once a day, silently. */
+    /** When the app is opened or its service works: once a day. */
     fun checkSometimes() {
         val now = System.currentTimeMillis()
         // a clock set back must not stop the checks
@@ -116,6 +120,7 @@ object Update {
                         release = null
                         folder().deleteRecursively()
                         prefs.edit().remove("version").apply()
+                        NotificationManagerCompat.from(context).cancel(NOTIFICATION)
                         set(State.LATEST)
                     }
                     else -> {
@@ -132,9 +137,18 @@ object Update {
         }
     }
 
+    /** From the settings; the notification starts the service itself. */
     fun load() {
+        try { androidx.core.content.ContextCompat.startForegroundService(context, UpdateService.intent(context, UpdateService.ACTION_LOAD)) } catch (_: Exception) { begin() }
+    }
+
+    /** Called by the service. */
+    fun begin() {
         val what = release ?: return
+        // an old notification: it is loaded already
+        if (state == State.READY) { show(); return }
         if (state != State.FOUND && state != State.FAILED) return
+        NotificationManagerCompat.from(context).cancel(NOTIFICATION)
         stopped = false
         percent = 0
         error = 0
@@ -152,6 +166,7 @@ object Update {
                     -1 -> set(State.FOUND)
                     else -> { error = problem; set(State.FAILED) }
                 }
+                if (problem != -1) show()
             }
         }
     }
@@ -175,7 +190,7 @@ object Update {
 
     fun page(): String = PAGE + (release?.version ?: version)
 
-    private fun set(value: State) { state = value; onChange?.invoke() }
+    private fun set(value: State) { state = value; onChange?.invoke(); UpdateService.refresh() }
     private fun checkedNow() { prefs.edit().putLong("checked", System.currentTimeMillis()).apply() }
 
     private fun reason(e: Throwable?) = when {
@@ -242,7 +257,7 @@ object Update {
                     if (done > MAX_SIZE) throw NoFile()
                     output.write(buffer, 0, n)
                     val now = if (what.size > 0) (done * 100 / what.size).toInt().coerceAtMost(100) else 0
-                    if (now != percent) { percent = now; main.post { if (state == State.LOADING) onChange?.invoke() } }
+                    if (now != percent) { percent = now; main.post { if (state == State.LOADING) { onChange?.invoke(); UpdateService.refresh() } } }
                 }
             }
         }
@@ -291,16 +306,74 @@ object Update {
         return Release(version, prefs.getLong("code", 0), prefs.getString("url", "") ?: "", prefs.getLong("size", 0), prefs.getString("sha256", "") ?: "")
     }
 
-    /** One notification for a version. */
+    /** A new version is told once; in a few days of silence nobody is reminded. */
     private fun tell(what: Release) {
-        if (prefs.getString("told", "") == what.version) return
-        prefs.edit().putString("told", what.version).apply()
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.update_title), NotificationManager.IMPORTANCE_LOW))
-        val open = Intent(context, MainActivity::class.java).setAction(MainActivity.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        manager.notify(NOTIFICATION, NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.update_found, what.version)).setContentText(context.getString(R.string.update_tap))
-            .setContentIntent(PendingIntent.getActivity(context, 7, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_LOW).build())
+        if (prefs.getString("told2", "") == what.version) return
+        if (NotificationManagerCompat.from(context).areNotificationsEnabled()) {
+            prefs.edit().putString("told2", what.version).apply()
+            show()
+        }
     }
+
+    /** The notification with the buttons for what can be done now. */
+    private fun show() {
+        val what = release ?: return
+        val builder = builder()
+        when {
+            state == State.READY -> builder.setContentTitle(context.getString(R.string.update_ready, what.version)).setContentText(context.getString(R.string.update_tap_install))
+                .setContentIntent(activity(MainActivity.ACTION_INSTALL)).setSilent(true)
+                .addAction(0, context.getString(R.string.update_install), activity(MainActivity.ACTION_INSTALL)).addAction(news())
+            state == State.FAILED -> builder.setContentTitle(context.getString(R.string.update_failed, what.version)).setContentText(context.getString(error))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(context.getString(error)))
+                .setContentIntent(activity(MainActivity.ACTION_SETTINGS)).setSilent(true).addAction(0, context.getString(R.string.update_again), service(UpdateService.ACTION_LOAD))
+            state == State.FOUND -> builder.setContentTitle(context.getString(R.string.update_found, what.version))
+                .setContentText(context.getString(R.string.update_now, version) + if (what.size > 0) ", " + android.text.format.Formatter.formatShortFileSize(context, what.size) else "")
+                .setContentIntent(activity(MainActivity.ACTION_SETTINGS))
+                .addAction(0, context.getString(R.string.update_load_short), service(UpdateService.ACTION_LOAD)).addAction(news())
+            else -> return
+        }
+        notify(NOTIFICATION, builder.build())
+    }
+
+    fun progress(): Notification = builder().setContentTitle(context.getString(R.string.update_loading_version, release?.version ?: "")).setContentText("$percent%")
+        .setProgress(100, percent, percent == 0).setOngoing(true).setSilent(true).setContentIntent(activity(MainActivity.ACTION_SETTINGS))
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        .addAction(0, context.getString(R.string.update_stop_short), service(UpdateService.ACTION_STOP)).build()
+
+    private var progressShown = 0L
+
+    // Android drops notifications that change too often
+    fun showProgress() {
+        val now = System.currentTimeMillis()
+        if (now - progressShown in 0 until 500) return
+        progressShown = now
+        notify(NOTIFICATION_LOADING, progress())
+    }
+
+    private fun notify(id: Int, notification: Notification) {
+        try { NotificationManagerCompat.from(context).notify(id, notification) } catch (_: SecurityException) { }
+    }
+
+    private fun builder(): NotificationCompat.Builder {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // the first channel was silent, and the importance of a channel cannot be raised
+            manager.deleteNotificationChannel("majordomo_updates")
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.update_title), NotificationManager.IMPORTANCE_DEFAULT))
+        }
+        return NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification).setAutoCancel(true).setOnlyAlertOnce(true)
+    }
+
+    private fun activity(action: String): PendingIntent = PendingIntent.getActivity(context, 7,
+        Intent(context, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    private fun service(action: String): PendingIntent {
+        val intent = UpdateService.intent(context, action)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(context, 7, intent, flags) else PendingIntent.getService(context, 7, intent, flags)
+    }
+
+    private fun news() = NotificationCompat.Action.Builder(0, context.getString(R.string.update_news),
+        PendingIntent.getActivity(context, 8, Intent(Intent.ACTION_VIEW, Uri.parse(page())), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build()
 }
