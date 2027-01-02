@@ -1857,6 +1857,14 @@ class MainActivity : Activity() {
         }
 
         @android.webkit.JavascriptInterface
+        fun speech(): String = owner?.getString(R.string.speech_open) ?: ""
+
+        @android.webkit.JavascriptInterface
+        fun speechOpen() {
+            ui { if (launcher.visibility == View.VISIBLE) startActivity(Intent(this, SpeechActivity::class.java)) }
+        }
+
+        @android.webkit.JavascriptInterface
         fun allowBackground() {
             ui { if (launcher.visibility == View.VISIBLE) askBattery() }
         }

@@ -90,6 +90,7 @@ button:active{opacity:.8}
     <button id="update-news" class="scan-qr" type="button" hidden></button>
     <label class="diagnostics-option" for="update-auto"><input id="update-auto" type="checkbox"><span id="update-auto-title"></span></label>
    </div>
+   <button id="speech" class="scan-qr" type="button" hidden></button>
    <label class="diagnostics-option" for="media-diagnostics">
     <input id="media-diagnostics" type="checkbox">
     <span>Включить диагностику камеры и микрофона</span>
@@ -207,6 +208,9 @@ button:active{opacity:.8}
  updateNews.addEventListener('click',()=>MajordomoApp.updateDo('news'));
  updateAuto.addEventListener('change',()=>MajordomoApp.updateDo(updateAuto.checked?'auto':'manual'));
  window.majordomoUpdate();
+ // The check of speech on the device
+ const speech=document.getElementById('speech');
+ if(window.MajordomoApp&&typeof MajordomoApp.speechOpen==='function'){speech.textContent=MajordomoApp.speech();speech.hidden=false;speech.addEventListener('click',()=>MajordomoApp.speechOpen());}
  renderRecent();
  // Automatically reopen the last-used server when the app starts.
  const savedAddress=readRecent()[0];

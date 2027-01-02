@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title></title>
+<style>
+:root{color-scheme:dark;--blue:#61dafb;--bg:#181a20;--card:#282c34;--ink:#f5f7fa;--muted:#aeb6c2;--border:#454b57}
+*{box-sizing:border-box}
+body{margin:0;padding:12px 16px 32px;font:15px/1.45 system-ui,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+h1{font-size:19px;margin:0}
+h2{font-size:15px;margin:0 0 6px}
+section{background:var(--card);border-radius:16px;padding:14px;margin-bottom:12px}
+p{margin:0 0 8px;color:var(--muted);font-size:13px}
+button{min-height:44px;padding:0 16px;border:1px solid var(--border);border-radius:12px;background:#20232a;color:var(--blue);font:inherit;font-weight:600}
+button.main{background:var(--blue);color:#20232a;border-color:transparent}
+button:disabled{opacity:.45}
+#back{min-width:44px;padding:0;font-size:20px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.pack+.pack{margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+progress{width:100%;height:6px;accent-color:var(--blue)}
+textarea{width:100%;min-height:72px;padding:10px;border:1px solid var(--border);border-radius:12px;background:#20232a;color:var(--ink);font:inherit}
+.out{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;margin-top:10px}
+.out:empty{display:none}
+.error{color:#ff9298}
+</style>
+</head>
+<body>
+<header><button id="back" type="button">←</button><h1 data-t="title"></h1></header>
+<section><p data-t="about"></p><div id="device" class="out"></div></section>
+<section><h2 data-t="packs"></h2><div id="packs"></div></section>
+<section><h2 data-t="speed"></h2><p data-t="speed_about"></p><div class="row"><button id="speed" class="main" type="button" data-t="speed_do"></button></div><div id="speed-out" class="out" role="status"></div></section>
+<section><h2 data-t="say"></h2><textarea id="text" maxlength="2000"></textarea><div class="row"><button id="say" type="button" data-t="say_do"></button></div><div id="say-out" class="out" role="status"></div></section>
+<section><h2 data-t="listen"></h2><p data-t="listen_about"></p><div class="row"><button id="listen" type="button" data-t="listen_do"></button></div><div id="listen-out" class="out" role="status"></div></section>
+<section><h2 data-t="long"></h2><p data-t="long_about"></p><div class="row"><button id="long" type="button" data-t="long_do"></button></div><div id="long-out" class="out" role="status"></div></section>
+<section><h2 data-t="report"></h2><p data-t="report_about"></p><div class="row"><button id="copy" class="main" type="button" data-t="report_do"></button></div></section>
+<script src="page.js"></script>
+</body>
+</html>

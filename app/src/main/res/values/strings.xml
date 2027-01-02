@@ -91,4 +91,63 @@
     <string name="update_damaged">Файл загрузился с ошибкой. Скачайте ещё раз</string>
     <string name="update_older">Этот файл старше установленной версии, Android его не поставит</string>
     <string name="update_other_key">Установленная сборка подписана другим ключом. Удалите её и установите новую из релизов на GitHub: настройки и данные приложения сотрутся</string>
+
+    <!-- The screen "Speech on the device": the page takes all strings with this prefix -->
+    <string name="speech_title">Речь на устройстве</string>
+    <string name="speech_open">Речь на устройстве: проверка</string>
+    <string name="speech_back">Назад</string>
+    <string name="speech_about">Проверка, подойдёт ли этот телефон для синтеза и распознавания речи без сервера. Звук никуда не отправляется.</string>
+    <string name="speech_device" formatted="false">%s, Android %s\nПроцессор: %s (%s), ядер: %s, память: %s ГБ\nWebView %s\nБыстрые команды (relaxed SIMD): %s, потоки: %s\nПриложение %s</string>
+    <string name="speech_yes">да</string>
+    <string name="speech_no">нет</string>
+    <string name="speech_mb" formatted="false">%s МБ</string>
+    <string name="speech_packs">Файлы</string>
+    <string name="speech_pack_stt">Распознавание (TinyASR)</string>
+    <string name="speech_pack_tts">Синтез (sanoTTS, голос Ирина)</string>
+    <string name="speech_pack_ready">загружено</string>
+    <string name="speech_pack_load">Скачать</string>
+    <string name="speech_pack_stop">Остановить</string>
+    <string name="speech_pack_remove">Удалить</string>
+    <string name="speech_no_connection">Не загрузилось: нет связи. Нажмите «Скачать», загрузка продолжится</string>
+    <string name="speech_no_space">Не хватает места на устройстве</string>
+    <string name="speech_damaged">Файл загрузился с ошибкой. Скачайте ещё раз</string>
+    <string name="speech_speed">Скорость</string>
+    <string name="speech_speed_about">Приложение без звука произнесёт пять фраз и само их распознает.</string>
+    <string name="speech_speed_do">Измерить</string>
+    <string name="speech_starting">Запускаю…</string>
+    <string name="speech_started_tts" formatted="false">Синтез: запуск %s с, память %s МБ, %s</string>
+    <string name="speech_started_stt" formatted="false">Распознавание: запуск %s с, память %s МБ, %s</string>
+    <string name="speech_times" formatted="false">Речь %s с — за %s с, это ×%s к скорости речи</string>
+    <string name="speech_same" formatted="false">Распознано дословно: %s из %s</string>
+    <string name="speech_wrong" formatted="false">Было: «%s», услышано: «%s»</string>
+    <string name="speech_no_speech">Чтобы измерить распознавание, скачайте и синтез или скажите что-нибудь в микрофон ниже</string>
+    <string name="speech_phrases">Стирка закончилась, можно развесить бельё.|Включи свет на кухне и закрой ворота гаража.|В гостиной открыто окно, а на улице начинается дождь.|Напомни мне завтра утром полить цветы на балконе.|Дверь в подвал не закрыта, проверьте, пожалуйста.</string>
+    <string name="speech_say">Свой текст</string>
+    <string name="speech_say_do">Произнести</string>
+    <string name="speech_example">Добрый вечер! В гостиной двадцать три градуса, окно открыто. Стирка закончилась.</string>
+    <string name="speech_first" formatted="false">Первая фраза готова через %s с</string>
+    <string name="speech_empty">Введите текст</string>
+    <string name="speech_listen">Микрофон</string>
+    <string name="speech_listen_about">До минуты речи на русском. Запись не сохраняется.</string>
+    <string name="speech_listen_do">Записать</string>
+    <string name="speech_listen_stop">Закончить</string>
+    <string name="speech_listening">Говорите…</string>
+    <string name="speech_nothing">Речь не услышана</string>
+    <string name="speech_no_microphone">нет доступа к микрофону</string>
+    <string name="speech_long">Длительная проверка</string>
+    <string name="speech_long_about">Пять минут работы подряд: нагрев и падение скорости. Через минуту сверните приложение на минуту-две, чтобы узнать, работает ли речь в фоне.</string>
+    <string name="speech_long_do">Начать</string>
+    <string name="speech_long_stop">Закончить</string>
+    <string name="speech_long_now" formatted="false">%s, фраз: %s, батарея %s °C</string>
+    <string name="speech_long_minute" formatted="false">Минута %s: фраз %s, синтез ×%s, распознавание ×%s</string>
+    <string name="speech_long_heat" formatted="false">Батарея: %s → %s °C, заряд %s → %s %, на зарядке: %s</string>
+    <string name="speech_long_throttle" formatted="false">Перегрев по оценке Android: %s (0 — нет, 6 — выключение)</string>
+    <string name="speech_long_hidden" formatted="false">Свёрнуто %s с: фраз %s, самый долгий перерыв %s с</string>
+    <string name="speech_report">Отчёт</string>
+    <string name="speech_report_about">Скопируйте и пришлите: модель телефона и измерения, без ваших слов.</string>
+    <string name="speech_report_do">Скопировать отчёт</string>
+    <string name="speech_copied">Отчёт скопирован</string>
+    <string name="speech_failed" formatted="false">Не получилось: %s</string>
+    <string name="speech_old_webview">Нужна более новая версия «Android System WebView»: установлена %1$d, требуется %2$d. Обновите её в магазине приложений</string>
+    <string name="speech_gone">Android закрыл страницу речи: не хватило памяти</string>
 </resources>
